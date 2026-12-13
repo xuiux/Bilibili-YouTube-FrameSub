@@ -1,6 +1,8 @@
 # Bilibili & YouTube 逐帧播放、AI 字幕下载与长图拼合
 
-> **v1.6.0** · Tampermonkey 用户脚本 · 同时适配 **Bilibili** 与 **YouTube** · MIT License
+**简体中文** | [English](./readme.en.md)
+
+> **v1.7.0** · Tampermonkey 用户脚本 · 同时适配 **Bilibili** 与 **YouTube** · MIT License
 
 把「逐帧看画面」「按台词截长图」「把字幕导出来」这三件在视频学习、剪辑取材、笔记整理里最费手的事，收进一个悬浮面板里做完。
 
@@ -10,16 +12,24 @@
 
 ## 更新日志
 
-### v1.6.0（2026-12-14）
+### v1.7.0（2026-12-14）
 
-- **悬浮球改为贴边半隐藏**：平时只露一半（类似沉浸式翻译），悬停或展开面板时滑出；拖到屏幕左右边缘会自动吸附停靠，**停靠侧与纵向位置都会记住**，面板也跟着在同一侧展开。
-- **新增预览缩放条**：长图截图区支持 `50% ~ 300%` 缩放，步进 25%，可一键还原 100%。缩放以底部为锚点，折叠模式下的字幕条放大后不会被切掉上沿。
-- **新增「一键下载」ZIP 打包（零依赖）**：
-  - **长图截图**页：把所有截图**原图**打包为 `视频标题_截图_N张.zip`，条目名为 `序号_时间戳_字幕片段.png`，适合导入 PS / 剪辑软件自行拼长图。
-  - **字幕快截**页：截完选中台词直接打包下载，省掉「先截完、再点一次导出」这一步。
-  - 打包走无压缩（STORE）通道——PNG 本身已压缩，打包速度最快且没有额外内存峰值。
-- **字幕列表性能与交互优化**：搜索防抖 150ms、列表事件委托、滚动增量渲染（每批 80 条）、`content-visibility` 跳过视口外的行；每条台词前显示**可点击的时间戳**，点一下即跳到该句中点。
-- **字幕快截更稳**：开截前自动清理上一批截图（避免新旧画面混进同一张长图）、逐张直接插入 DOM 不再整表重绘、进度直接显示在按钮上、结束后主动释放画布内存。
+- **激进内存管理与懒加载状态机**：
+  - 页面加载默认处于**休眠态**（悬浮球为灰色，不显示角标、不预加载字幕、不创建重型面板 DOM 与 `<canvas>`）。
+  - 点击「收起」后进入可配置的**潜伏等待期**（默认 5 分钟），期满后进入 **10 秒清理预警倒计时**（`9` → `0`），结束瞬间自动清空所有字幕数据、截图列表、释放 `ObjectURL` 与 `<canvas>` 内存，并卸载面板 DOM 回到休眠态。
+  - 每次重新展开面板或截图唤醒时，立即清理等待与倒计时定时器并恢复蓝色激活态。
+- **顶部设置浮层（`⚙️`）与双模式自定义**（配置保存至 `localStorage`）：
+  - **悬浮球停靠模式**：支持「半隐藏模式（默认，贴边隐藏 50%）」与「全图标模式（完整圆形）」。
+  - **10 秒预警倒计时样式**：支持「外圈进度环 + 中心数字（默认，全图标 360° 顺时针衰减 / 半隐藏 180° 左半圆逆时针衰减）」与「仅数字倒计时」。
+  - **收起后休眠等待期**：支持 `1min`、`3min`、`5min`（默认）、`10min` 四档切换。
+- **黄金分割比统一高度 + 横向滑动切换**：
+  - 面板固定为 `380px × 615px`（`1 : 1.618` 黄金分割比，小屏自适应 `calc(100vh - 90px)`），三个标签页外框高度严格一致、内部独立滚动。
+  - 顶部蓝色指示条与下方内容轨道同步执行 `250ms` 平滑横向滑动切换。
+- **原生安卓风微动效**：面板展开/收起 `200ms` 微幅缩放淡入淡出、角标清空缩放消失、新增截图角标果冻回弹。
+
+### v1.6.0 ~ v1.6.2
+
+- 悬浮球支持贴边半隐藏与左右拖拽吸附记忆位置；新增截图底部居中预览缩放（`50% ~ 300%`，步进 `25%`）与还原按钮；新增「长图截图 / 字幕快截」零依赖 ZIP 一键下载；字幕列表支持防抖搜索、事件委托与滚动增量渲染；补充 Greasy Fork 元数据与脚本图标。
 
 ### v1.5.0
 
@@ -45,8 +55,8 @@
   - **左节点**：控制除首图以外所有图片的**顶部**裁剪高度。
   - **右节点**：控制所有图片的**底部**裁剪高度（首图不裁顶部，只裁底部）。
   - 两个节点的位置会持久化，下次打开还是你调好的值。
-- **预览缩放**：`50% ~ 300%`，步进 25%，可一键还原；缩放与折叠可同时生效，方便对准字幕条。
-- 底部支持「**拼合长图**」下载、「**复制长图**」到剪贴板、以及「**一键下载**」原图 ZIP。
+- **预览缩放**：`50% ~ 300%`，步进 `25%`，以底部为中心缩放，一键还原 `100%`；缩放与折叠可同时生效，方便看清小字幕。
+- 底部支持「**🧩 拼合长图**」下载、「**📋 复制长图**」到剪贴板、以及「**📦 一键下载**」原图 ZIP。
 
 ### 3. AI / CC 字幕快截（720p 批量截图）
 
@@ -64,10 +74,10 @@
 - `SRT`：标准时间轴字幕，通用的离线播放器 / 压制工具都能吃。
 - `ASS`：带样式头（雅黑 54px、描边阴影、1920×1080），可直接压片。
 
-### 5. 贴边悬浮球与性能设计
+### 5. 休眠态、悬浮球与性能设计
 
-- 右下角（或左侧）**贴边半隐藏的 SVG 悬浮球**，带截图计数角标；点击展开 / 收起面板，拖动可换边并记住位置。
-- **原图与缩略图分离**：面板里只渲染 360px 的 WebP 缩略图，全分辨率 Blob 不挂 DOM；删除 / 清空时主动 `revokeObjectURL` 并清空 `src`，不会越用越卡。
+- **零预加载休眠态**：未展开时不解析字幕、不创建重型面板 DOM 与 `<canvas>`；收起后按设定的等待期（`1 / 3 / 5 / 10min`）+ `10s` 倒计时自动清理并回到灰色休眠态。
+- **原图与缩略图分离**：面板里只渲染 360px 的 WebP 缩略图，全分辨率 Blob 不挂 DOM；删除 / 清空时主动 `revokeObjectURL` 并清空 `src`。
 - **长图串行解码**：拼合时一张一张解码绘制，避免几十张 1080p 同时解码造成的瞬时内存峰值。
 - 字幕列表滚动增量渲染 + `content-visibility`，几千条字幕也不卡。
 
@@ -92,7 +102,7 @@
 
 1. 在浏览器中安装 [Tampermonkey](https://www.tampermonkey.net/) 扩展（Violentmonkey 亦可）。
 2. 点击[此处直接安装脚本](https://raw.githubusercontent.com/xuiux/Bilibili-YouTube-FrameSub/main/bilibili_frame_and_screenshot_user.js)，在 Tampermonkey 提示时确认安装。
-3. 打开任意 Bilibili 或 YouTube 视频页面，播放器控制栏会出现「`30fps`」和「截图」两个按钮，屏幕右缘会出现悬浮球。
+3. 打开任意 Bilibili 或 YouTube 视频页面，播放器控制栏会出现「`30fps`」和「截图」两个按钮，屏幕右缘会出现灰色休眠悬浮球；点击即可唤醒并展开面板。
 4. 首次在 B 站拉取字幕时，若 Tampermonkey 提示跨域请求 `aisubtitle.hdslb.com`，请点击「**总是允许**」，否则字幕拿不到。
 
 **升级方式**：直接把新版本覆盖安装即可（`@name` 与 `@namespace` 未变，Tampermonkey 会认成同一个脚本，配置项全部保留）。
@@ -102,9 +112,9 @@
 ## 使用技巧
 
 - **做台词长图**：开「无硬字幕时绘制 AI 字幕到画面」→ 字幕快截里搜索关键词选中几段 → 批量截取 → 打开「保留字幕（折叠其余图片）」调两个滑块对准字幕条 → 拼合长图。
-- **只想要图，想自己拼**：调好裁剪范围后点「一键下载」，拿到的是全分辨率原图 ZIP，文件名带时间和台词片段，排序和长图一致。
+- **只想要图，想自己拼**：调好裁剪范围后点「📦 一键下载」，拿到的是全分辨率原图 ZIP，文件名带时间和台词片段，排序和长图一致。
 - **想自己排字幕**：字幕下载页导出 `SRT` 或 `ASS`，直接丢进播放器或压制流程。
-- **悬浮球挡视线**：拖到左边缘，它会自动吸附并记住位置。
+- **悬浮球自定义**：拖到左/右边缘可自动吸附换边；点击标题栏 `⚙️` 可切换「半隐藏 / 全图标」「倒计时进度环 / 纯数字」与「休眠等待期」。
 
 ---
 
@@ -116,15 +126,17 @@ A：AI 字幕接口需要登录态，请先登录 B 站；另外确认首次跨�
 **Q：截图是黑的 / 空白？**
 A：跨域视频源受 Canvas 污染限制时会截出空白。B 站与 YouTube 官方播放页正常；部分嵌入页或第三方播放器不行。
 
-**Q：截图很多会不会卡？**
-A：面板只渲染缩略图，原图存在内存 Blob 里；建议拼完长图后点「清空截图」，会主动释放所有 `ObjectURL` 与图像内存。
+**Q：收起面板后截图还在吗？**
+A：在设定的休眠等待期（默认 5 分钟）+ 10 秒倒计时结束前，截图和字幕数据都会保留，随时点悬浮球展开即可中断倒计时；倒计时归零后会自动彻底释放内存。
 
 **Q：能只在某一个站生效吗？**
 A：可以，在 Tampermonkey 里关掉不需要的 `@match` 规则即可。
 
 ---
 
-## 配置项（GM 存储）
+## 配置项
+
+### GM 存储
 
 | 键名 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -137,17 +149,24 @@ A：可以，在 Tampermonkey 里关掉不需要的 `@match` 规则即可。
 | `bili_ext_fab_side` | `right` | 悬浮球停靠侧（`left` / `right`） |
 | `bili_ext_fab_bottom` | `120` | 悬浮球距底部像素 |
 
+### localStorage（界面设置）
+
+| 键名 | 默认值 | 说明 |
+| --- | --- | --- |
+| `bili_ext_fab_dock_mode` | `half` | 悬浮球停靠模式（`half` 半隐藏 / `full` 全图标） |
+| `bili_ext_countdown_style` | `ring` | 10 秒预警倒计时样式（`ring` 进度环+数字 / `text` 仅数字） |
+| `bili_ext_dormancy_mins` | `5` | 收起后休眠等待期（`1` / `3` / `5` / `10` 分钟） |
+
 ---
 
 ## 文件结构
 
-```
+```text
 Bilibili-YouTube-FrameSub/
 ├── bilibili_frame_and_screenshot_user.js   # 全部功能都在这一个文件里
-└── readme.md
+├── readme.md                               # 中文说明文档（默认）
+└── readme.en.md                            # English Documentation
 ```
-
-脚本内部分区：状态与配置 → 样式注入 → 平台适配工具 → 逐帧播放 → 字幕拉取与导出 → 截图与拼合 → 悬浮球与面板 UI → 控制栏挂载。
 
 ---
 
@@ -158,60 +177,6 @@ Bilibili-YouTube-FrameSub/
 
 ---
 
-## English
-
-A lightweight, dependency-free Tampermonkey userscript for **Bilibili** and **YouTube** that combines frame-accurate stepping, ordered long-image stitching, AI/CC subtitle batch capture, and multi-format subtitle export in one floating panel.
-
-### What's new in v1.6.0
-
-- **Edge-docked, half-hidden floating ball**: it tucks halfway off-screen and slides out on hover. Drag it to either edge and it snaps to the side, remembering both the side and the vertical position (`fab_side` / `fab_bottom`); the panel opens on the same side.
-- **Preview zoom bar**: `50% – 300%` in 25% steps with one-click reset, anchored to the bottom so folded subtitle strips never get clipped.
-- **Zero-dependency ZIP export**: hand-written `CRC32` + `STORE` packer.
-  - Screenshots tab: packs every full-resolution PNG as `title_screenshot_N.zip`, entries named `index_timestamp_subtitle.png`, ready for Photoshop.
-  - Subtitle-capture tab: captures the selected lines and zips them in one click.
-- **Subtitle list performance**: 150ms search debounce, event delegation, incremental rendering (80 rows per batch), `content-visibility` for off-screen rows, and **clickable timestamps** that seek to the middle of each line.
-- **Sturdier batch capture**: clears the previous batch before starting, appends rows directly instead of re-rendering the whole list, shows progress on the button, and releases canvas memory when done.
-
-### Features
-
-1. **Multi-step frame playback** — `Shift + ← / →` (1 frame), `Ctrl/Cmd + ← / →` (5 frames), `Shift + Ctrl + ← / →` (1 second); reference FPS popover (`24 / 25 / 30 / 60`) and auto-pause on seek; shortcuts are ignored while typing.
-2. **Ordered stitching + dual-handle subtitle folding** — captures are ordered oldest-first; a two-handle range slider crops the top (all images but the first) and the bottom (all images) with live preview; `Shift + S` captures the current frame; export as stitched PNG, copy to clipboard, or download the raw ZIP.
-3. **AI/CC subtitle batch capture (720p)** — pulls Bilibili (login required for AI subtitles) and YouTube (`json3`) tracks, supports track switching, keyword search and `Shift + click` range selection, then seeks and captures 720p frames into the stitching queue. Optional burn-in of subtitle text when the video has none hardcoded.
-4. **Standalone subtitle downloader (SRT / ASS / MD / TXT)** — separate tab with text preview and one-click export: plain `TXT` for LLM analysis, `MD` notes with title/URL/timeline, `SRT`/`ASS` for players and encoding pipelines.
-5. **Floating ball & performance** — edge-docked ball with a capture-count badge; 360px thumbnails on the DOM while full-resolution blobs stay off it; `ObjectURL`s revoked on delete/clear; long images decoded strictly one at a time.
-
-### Installation
-
-1. Install the [Tampermonkey](https://www.tampermonkey.net/) browser extension.
-2. [Click here to install the userscript](https://raw.githubusercontent.com/xuiux/Bilibili-YouTube-FrameSub/main/bilibili_frame_and_screenshot_user.js) and confirm the installation in Tampermonkey.
-3. Open any Bilibili or YouTube video page. On the first subtitle fetch on Bilibili, allow the cross-origin request to `aisubtitle.hdslb.com` when prompted.
-
----
-
 ## 开源协议 / License
 
 本项目采用 [MIT License](https://opensource.org/licenses/MIT) 开源。
-
-```text
-MIT License
-
-Copyright (c) 2026
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```

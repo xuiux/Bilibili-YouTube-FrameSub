@@ -43,6 +43,7 @@
   const STORAGE_KEY_FAB_BOTTOM = 'bili_ext_fab_bottom';
   const LS_KEY_DOCK_MODE = 'bili_ext_fab_dock_mode';
   const LS_KEY_COUNTDOWN_STYLE = 'bili_ext_countdown_style';
+  const LS_KEY_DORMANCY_MINS = 'bili_ext_dormancy_mins';
 
   function readLocalPref(key, fallback) {
     try {
@@ -59,6 +60,11 @@
     } catch (_) {}
   }
 
+  function parseDormancyMins(raw) {
+    const n = Number(raw);
+    return n === 1 || n === 3 || n === 5 || n === 10 ? n : 5;
+  }
+
   const state = {
     fps: Number(GM_getValue(STORAGE_KEY_FPS, 30)) || 30,
     autoPause: GM_getValue(STORAGE_KEY_AUTOPAUSE, true),
@@ -68,6 +74,7 @@
     fabBottom: Number(GM_getValue(STORAGE_KEY_FAB_BOTTOM, 120)),
     fabDockMode: readLocalPref(LS_KEY_DOCK_MODE, 'half') === 'full' ? 'full' : 'half',
     countdownStyle: readLocalPref(LS_KEY_COUNTDOWN_STYLE, 'ring') === 'text' ? 'text' : 'ring',
+    dormancyMins: parseDormancyMins(readLocalPref(LS_KEY_DORMANCY_MINS, '5')),
     // 懒加载与休眠状态机
     isAwake: false,
     sleepWaitTimer: null,
@@ -454,12 +461,13 @@
       animation: bili-ext-badge-jelly 150ms cubic-bezier(0.4, 0.0, 0.2, 1);
     }
 
-    /* 主面板（统一高度 + 200ms 微幅缩放淡入） */
+    /* 主面板（1:1.618 黄金分割比 380x615 + 200ms 微幅缩放淡入） */
     #bili-ext-ss-panel {
       position: fixed;
       bottom: 68px;
       right: 16px;
       width: 380px;
+      height: min(615px, calc(100vh - 90px));
       background: rgba(24, 25, 28, 0.96);
       border: 1px solid rgba(255, 255, 255, 0.14);
       border-radius: 12px;
@@ -632,7 +640,8 @@
     .bili-ext-tabs-viewport {
       position: relative;
       width: 100%;
-      height: min(440px, calc(100vh - 200px));
+      flex: 1;
+      min-height: 0;
       overflow: hidden;
     }
     .bili-ext-tabs-track {
@@ -2105,11 +2114,11 @@
   function startDormancyCountdown() {
     clearDormancyTimers();
     if (!state.isAwake) return;
-    // 第一阶段：5 分钟（300 秒）潜伏等待期
+    // 第一阶段：按设置等待 1/3/5/10 分钟潜伏等待期
     state.sleepWaitTimer = setTimeout(() => {
       state.sleepWaitTimer = null;
       beginFinalCountdown();
-    }, 300000);
+    }, state.dormancyMins * 60 * 1000);
   }
 
   function beginFinalCountdown() {
@@ -2388,6 +2397,15 @@
             <button type="button" class="bili-ext-setting-opt ${state.countdownStyle === 'text' ? 'active' : ''}" data-cd-style="text">仅数字倒计时</button>
           </div>
         </div>
+        <div class="bili-ext-setting-group">
+          <div class="bili-ext-setting-title">收起后休眠等待期</div>
+          <div class="bili-ext-setting-opts">
+            <button type="button" class="bili-ext-setting-opt ${state.dormancyMins === 1 ? 'active' : ''}" data-dormancy-mins="1">1min</button>
+            <button type="button" class="bili-ext-setting-opt ${state.dormancyMins === 3 ? 'active' : ''}" data-dormancy-mins="3">3min</button>
+            <button type="button" class="bili-ext-setting-opt ${state.dormancyMins === 5 ? 'active' : ''}" data-dormancy-mins="5">5min</button>
+            <button type="button" class="bili-ext-setting-opt ${state.dormancyMins === 10 ? 'active' : ''}" data-dormancy-mins="10">10min</button>
+          </div>
+        </div>
       </div>
 
       <div class="bili-ext-tabs">
@@ -2565,6 +2583,16 @@
           b.classList.toggle('active', b.dataset.cdStyle === state.countdownStyle);
         });
         updateFabCountdownVisuals();
+      });
+    });
+
+    settingsPopover.querySelectorAll('[data-dormancy-mins]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.dormancyMins = parseDormancyMins(btn.dataset.dormancyMins);
+        writeLocalPref(LS_KEY_DORMANCY_MINS, String(state.dormancyMins));
+        settingsPopover.querySelectorAll('[data-dormancy-mins]').forEach((b) => {
+          b.classList.toggle('active', Number(b.dataset.dormancyMins) === state.dormancyMins);
+        });
       });
     });
 
