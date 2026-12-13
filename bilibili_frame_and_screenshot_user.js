@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili & YouTube 逐帧播放、AI字幕下载与长图拼合
 // @namespace    https://github.com/xuiux/Bilibili-YouTube-FrameSub
-// @version      1.6.1
+// @version      1.6.2
 // @description  适配 Bilibili 与 YouTube：右下角悬浮球独立入口，分开提供「长图截图」「字幕快截」「字幕下载」三大面板；支持 Shift/Ctrl/Shift+Ctrl 多倍率逐帧播放、Shift+S 快捷截图、720p 字幕批量截图、SRT/ASS/MD/TXT 导出、原图缩略图分离防卡顿、正序长图拼合及双节点滑块字幕折叠
 // @author       xuiux
 // @license      MIT
@@ -1981,9 +1981,9 @@
       </div>
 
       <div class="bili-ext-tabs">
-        <div class="bili-ext-tab active" data-tab="screenshots">长图截图 (0)</div>
-        <div class="bili-ext-tab" data-tab="subCapture">字幕快截</div>
-        <div class="bili-ext-tab" data-tab="subDownload">字幕下载</div>
+        <div class="bili-ext-tab active" data-tab="screenshots">🖼️ 长图截图 (0)</div>
+        <div class="bili-ext-tab" data-tab="subCapture">💬 字幕快截</div>
+        <div class="bili-ext-tab" data-tab="subDownload">📄 字幕下载</div>
       </div>
 
       <!-- Tab 1: 长图截图 -->
@@ -2035,9 +2035,9 @@
         </div>
 
         <div class="bili-ext-ss-footer">
-          <button class="bili-ext-btn-stitch" id="bili-ext-btn-stitch" disabled>拼合长图</button>
-          <button class="bili-ext-btn-copy" id="bili-ext-btn-copy" disabled>复制长图</button>
-          <button class="bili-ext-btn-zip" id="bili-ext-btn-zip" disabled title="将当前所有截图原图打包为 ZIP 下载（适合导入 PS 拼接）">一键下载</button>
+          <button class="bili-ext-btn-stitch" id="bili-ext-btn-stitch" disabled>🧩 拼合长图</button>
+          <button class="bili-ext-btn-copy" id="bili-ext-btn-copy" disabled>📋 复制长图</button>
+          <button class="bili-ext-btn-zip" id="bili-ext-btn-zip" disabled title="将当前所有截图原图打包为 ZIP 下载（适合导入 PS 拼接）">📦 一键下载</button>
         </div>
       </div>
 
@@ -2072,8 +2072,8 @@
         </div>
 
         <div class="bili-ext-ss-footer">
-          <button class="bili-ext-btn-stitch" id="bili-ext-btn-sub-capture" disabled>批量截取选中字幕 (0)</button>
-          <button class="bili-ext-btn-zip" id="bili-ext-btn-sub-zip" disabled title="截取选中字幕画面并直接打包为 ZIP 下载">一键下载</button>
+          <button class="bili-ext-btn-stitch" id="bili-ext-btn-sub-capture" disabled>📸 批量截取选中字幕 (0)</button>
+          <button class="bili-ext-btn-zip" id="bili-ext-btn-sub-zip" disabled title="截取选中字幕画面并直接打包为 ZIP 下载">📦 一键下载</button>
         </div>
       </div>
 
@@ -2283,11 +2283,11 @@
       batchBtn.disabled = disabled;
       batchBtn.textContent = state.subBatchRunning
         ? (runningLabel || '截取中...')
-        : `批量截取选中字幕 (${selectedCount})`;
+        : `📸 批量截取选中字幕 (${selectedCount})`;
     }
     if (zipBtn) {
       zipBtn.disabled = disabled;
-      zipBtn.textContent = state.subBatchRunning ? '处理中...' : '一键下载';
+      zipBtn.textContent = state.subBatchRunning ? '⏳ 处理中...' : '📦 一键下载';
     }
   }
 
@@ -2633,7 +2633,7 @@
     panel.classList.toggle('visible', state.panelVisible);
     syncTabVisibility(panel);
 
-    panel.querySelector('[data-tab="screenshots"]').textContent = `长图截图 (${state.screenshots.length})`;
+    panel.querySelector('[data-tab="screenshots"]').textContent = `🖼️ 长图截图 (${state.screenshots.length})`;
     panel.querySelector('#bili-ext-range-wrap').classList.toggle('active', state.subtitleFold);
     updateRangeVisuals(panel);
     updateZoomVisuals(panel);
