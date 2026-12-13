@@ -1,15 +1,18 @@
 // ==UserScript==
 // @name         Bilibili & YouTube 逐帧播放、AI字幕下载与长图拼合
-// @namespace    https://github.com/user/bilibili-frame-screenshot
-// @version      1.6.0
+// @namespace    https://github.com/xuiux/Bilibili-YouTube-FrameSub
+// @version      1.6.1
 // @description  适配 Bilibili 与 YouTube：右下角悬浮球独立入口，分开提供「长图截图」「字幕快截」「字幕下载」三大面板；支持 Shift/Ctrl/Shift+Ctrl 多倍率逐帧播放、Shift+S 快捷截图、720p 字幕批量截图、SRT/ASS/MD/TXT 导出、原图缩略图分离防卡顿、正序长图拼合及双节点滑块字幕折叠
-// @author       Custom
+// @author       xuiux
+// @license      MIT
+// @homepageURL  https://github.com/xuiux/Bilibili-YouTube-FrameSub
+// @supportURL   https://github.com/xuiux/Bilibili-YouTube-FrameSub/issues
 // @match        https://www.bilibili.com/video/*
 // @match        https://www.bilibili.com/list/*
 // @match        https://www.bilibili.com/bangumi/play/*
 // @match        https://www.bilibili.com/festival/*
 // @match        https://www.youtube.com/*
-// @icon         https://www.bilibili.com/favicon.ico
+// @icon         data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🎬</text></svg>
 // @grant        GM_addStyle
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -458,7 +461,13 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
+      gap: 4px;
       transition: background 0.15s, border-color 0.15s;
+    }
+    .bili-ext-zoom-btn svg {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
     }
     .bili-ext-zoom-btn:hover:not(:disabled) {
       background: rgba(0, 174, 236, 0.28);
@@ -2021,7 +2030,7 @@
             <button class="bili-ext-zoom-btn" id="bili-ext-zoom-out" title="缩小 25%">➖</button>
             <span class="bili-ext-zoom-val" id="bili-ext-zoom-val">${state.previewZoom}%</span>
             <button class="bili-ext-zoom-btn" id="bili-ext-zoom-in" title="放大 25%">➕</button>
-            <button class="bili-ext-zoom-btn" id="bili-ext-zoom-reset" title="还原为 100%">🔁 还原</button>
+            <button class="bili-ext-zoom-btn" id="bili-ext-zoom-reset" title="还原为 100%"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg><span>还原</span></button>
           </div>
         </div>
 
