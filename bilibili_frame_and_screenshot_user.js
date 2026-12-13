@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili & YouTube 逐帧播放、AI字幕下载与长图拼合
 // @namespace    https://github.com/xuiux/Bilibili-YouTube-FrameSub
-// @version      1.6.2
+// @version      1.7.0
 // @description  适配 Bilibili 与 YouTube：右下角悬浮球独立入口，分开提供「长图截图」「字幕快截」「字幕下载」三大面板；支持 Shift/Ctrl/Shift+Ctrl 多倍率逐帧播放、Shift+S 快捷截图、720p 字幕批量截图、SRT/ASS/MD/TXT 导出、原图缩略图分离防卡顿、正序长图拼合及双节点滑块字幕折叠
 // @author       xuiux
 // @license      MIT
@@ -41,6 +41,23 @@
   const STORAGE_KEY_SUB_FMT = 'bili_ext_sub_fmt';
   const STORAGE_KEY_FAB_SIDE = 'bili_ext_fab_side';
   const STORAGE_KEY_FAB_BOTTOM = 'bili_ext_fab_bottom';
+  const LS_KEY_DOCK_MODE = 'bili_ext_fab_dock_mode';
+  const LS_KEY_COUNTDOWN_STYLE = 'bili_ext_countdown_style';
+
+  function readLocalPref(key, fallback) {
+    try {
+      const val = localStorage.getItem(key);
+      return val !== null ? val : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function writeLocalPref(key, val) {
+    try {
+      localStorage.setItem(key, val);
+    } catch (_) {}
+  }
 
   const state = {
     fps: Number(GM_getValue(STORAGE_KEY_FPS, 30)) || 30,
@@ -49,6 +66,15 @@
     subExportFmt: GM_getValue(STORAGE_KEY_SUB_FMT, 'srt'),
     fabSide: GM_getValue(STORAGE_KEY_FAB_SIDE, 'right') === 'left' ? 'left' : 'right',
     fabBottom: Number(GM_getValue(STORAGE_KEY_FAB_BOTTOM, 120)),
+    fabDockMode: readLocalPref(LS_KEY_DOCK_MODE, 'half') === 'full' ? 'full' : 'half',
+    countdownStyle: readLocalPref(LS_KEY_COUNTDOWN_STYLE, 'ring') === 'text' ? 'text' : 'ring',
+    // 懒加载与休眠状态机
+    isAwake: false,
+    sleepWaitTimer: null,
+    countdownInterval: null,
+    countdownSec: -1,
+    settingsOpen: false,
+    lastBadgeCount: 0,
     // screenshots: { id, blob, thumbUrl, width, height, timestamp, timeText }
     screenshots: [],
     panelVisible: false,
@@ -91,8 +117,31 @@
   let cachedFab = null;
   let cachedToast = null;
 
-  const captureCanvas = document.createElement('canvas');
-  const thumbCanvas = document.createElement('canvas');
+  let captureCanvas = null;
+  let thumbCanvas = null;
+
+  function getCaptureCanvas() {
+    if (!captureCanvas) captureCanvas = document.createElement('canvas');
+    return captureCanvas;
+  }
+
+  function getThumbCanvas() {
+    if (!thumbCanvas) thumbCanvas = document.createElement('canvas');
+    return thumbCanvas;
+  }
+
+  function releaseCanvases() {
+    if (captureCanvas) {
+      captureCanvas.width = 0;
+      captureCanvas.height = 0;
+      captureCanvas = null;
+    }
+    if (thumbCanvas) {
+      thumbCanvas.width = 0;
+      thumbCanvas.height = 0;
+      thumbCanvas = null;
+    }
+  }
 
   // =========================================================================
   // 2. 样式注入
@@ -225,7 +274,7 @@
       opacity: 1;
     }
 
-    /* 贴边自动半隐藏悬浮球入口（类似沉浸式翻译） */
+    /* 贴边自动半隐藏 / 全图标悬浮球入口 */
     #bili-ext-fab {
       position: fixed;
       right: 0;
@@ -245,8 +294,8 @@
       z-index: 100000;
       user-select: none;
       touch-action: none;
-      opacity: 0.72;
-      transform: translateX(52%);
+      opacity: 0.76;
+      transform: translateX(50%);
       transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, box-shadow 0.2s ease;
     }
     #bili-ext-fab.dock-left {
@@ -256,7 +305,21 @@
       border-radius: 0 999px 999px 0;
       border-right: 1px solid rgba(255, 255, 255, 0.1);
       border-left: none;
-      transform: translateX(-52%);
+      transform: translateX(-50%);
+    }
+    #bili-ext-fab.dock-full {
+      right: 14px;
+      left: auto;
+      padding: 3px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      transform: translateX(0);
+      opacity: 0.88;
+    }
+    #bili-ext-fab.dock-full.dock-left {
+      left: 14px;
+      right: auto;
+      transform: translateX(0);
     }
     #bili-ext-fab:hover,
     #bili-ext-fab.active {
@@ -274,6 +337,7 @@
       cursor: grabbing;
     }
     .bili-ext-fab-icon {
+      position: relative;
       width: 30px;
       height: 30px;
       border-radius: 50%;
@@ -283,21 +347,80 @@
       align-items: center;
       justify-content: center;
       box-shadow: 0 1px 4px rgba(0, 174, 236, 0.35);
-      transition: background 0.2s ease, transform 0.15s ease;
+      transition: background 0.25s ease, transform 0.15s ease, box-shadow 0.25s ease;
       pointer-events: none;
+    }
+    #bili-ext-fab.dormant .bili-ext-fab-icon {
+      background: linear-gradient(135deg, #6b7078, #4d5159);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
     }
     #bili-ext-fab:hover .bili-ext-fab-icon {
       transform: scale(1.04);
     }
-    #bili-ext-fab.active .bili-ext-fab-icon {
-      background: linear-gradient(135deg, #fb7299, #e55982);
-      box-shadow: 0 1px 5px rgba(251, 114, 153, 0.45);
-    }
-    #bili-ext-fab svg {
+    #bili-ext-fab .bili-ext-fab-svg {
       width: 16px;
       height: 16px;
       fill: currentColor;
       pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+    #bili-ext-fab.counting .bili-ext-fab-svg {
+      opacity: 0;
+      transform: scale(0.7);
+    }
+    .bili-ext-fab-countdown {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1;
+      color: #fff;
+      pointer-events: none;
+      opacity: 0;
+      transform: scale(0.75);
+      transition: opacity 0.15s ease, transform 0.18s ease;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+    }
+    #bili-ext-fab.counting .bili-ext-fab-countdown {
+      opacity: 1;
+      transform: scale(1);
+    }
+    #bili-ext-fab.counting:not(.dock-full):not(:hover):not(.active) .bili-ext-fab-countdown {
+      transform: translateX(-5px) scale(1);
+    }
+    #bili-ext-fab.counting.dock-left:not(.dock-full):not(:hover):not(.active) .bili-ext-fab-countdown {
+      transform: translateX(5px) scale(1);
+    }
+    .bili-ext-fab-ring {
+      position: absolute;
+      inset: -1px;
+      width: 32px;
+      height: 32px;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.15s ease;
+    }
+    #bili-ext-fab.counting.ring-mode.dock-full .bili-ext-fab-ring.full-ring,
+    #bili-ext-fab.counting.ring-mode:not(.dock-full) .bili-ext-fab-ring.half-ring {
+      opacity: 1;
+    }
+    #bili-ext-fab.dock-left .bili-ext-fab-ring.half-ring {
+      transform: scaleX(-1);
+    }
+    .bili-ext-fab-ring-path {
+      fill: none;
+      stroke: rgba(255, 255, 255, 0.94);
+      stroke-width: 2.5;
+      stroke-linecap: round;
+      transition: stroke-dashoffset 0.92s linear;
+    }
+    @keyframes bili-ext-badge-jelly {
+      0% { transform: scale(1); }
+      45% { transform: scale(1.22); }
+      100% { transform: scale(1); }
     }
     #bili-ext-fab-badge {
       position: absolute;
@@ -314,41 +437,54 @@
       line-height: 16px;
       text-align: center;
       border: 1.5px solid #18191c;
-      display: none;
       pointer-events: none;
+      opacity: 0;
+      transform: scale(0);
+      transition: transform 200ms cubic-bezier(0.4, 0.0, 0.2, 1), opacity 200ms cubic-bezier(0.4, 0.0, 0.2, 1);
     }
     #bili-ext-fab.dock-left #bili-ext-fab-badge {
       left: auto;
       right: -4px;
     }
     #bili-ext-fab-badge.show {
-      display: block;
+      opacity: 1;
+      transform: scale(1);
+    }
+    #bili-ext-fab-badge.show.bump {
+      animation: bili-ext-badge-jelly 150ms cubic-bezier(0.4, 0.0, 0.2, 1);
     }
 
-    /* 主面板（固定在对应侧边，留出悬浮球位置） */
+    /* 主面板（统一高度 + 200ms 微幅缩放淡入） */
     #bili-ext-ss-panel {
       position: fixed;
       bottom: 68px;
       right: 16px;
       width: 380px;
-      max-height: calc(100vh - 100px);
       background: rgba(24, 25, 28, 0.96);
       border: 1px solid rgba(255, 255, 255, 0.14);
       border-radius: 12px;
       box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
       color: #f1f2f3;
       z-index: 99999;
-      display: none;
+      display: flex;
       flex-direction: column;
       overflow: hidden;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      opacity: 0;
+      transform: scale(0.96);
+      pointer-events: none;
+      visibility: hidden;
+      transition: opacity 200ms cubic-bezier(0.4, 0.0, 0.2, 1), transform 200ms cubic-bezier(0.4, 0.0, 0.2, 1), visibility 200ms;
     }
     #bili-ext-ss-panel.dock-left {
       left: 16px;
       right: auto;
     }
     #bili-ext-ss-panel.visible {
-      display: flex;
+      opacity: 1;
+      transform: scale(1);
+      pointer-events: auto;
+      visibility: visible;
     }
 
     .bili-ext-ss-header {
@@ -390,8 +526,76 @@
       color: #fff;
     }
 
-    /* 顶部三大独立入口 Tab */
+    .bili-ext-gear-btn {
+      padding: 4px 6px;
+      font-size: 13px;
+      line-height: 1;
+    }
+    /* 顶部设置浮层 */
+    .bili-ext-settings-popover {
+      position: absolute;
+      top: 44px;
+      right: 10px;
+      width: 262px;
+      background: rgba(28, 30, 35, 0.96);
+      backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 10px;
+      padding: 10px 12px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+      z-index: 20;
+      opacity: 0;
+      transform: translateY(-4px) scale(0.97);
+      pointer-events: none;
+      visibility: hidden;
+      transition: opacity 160ms ease, transform 160ms ease, visibility 160ms;
+    }
+    .bili-ext-settings-popover.open {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      pointer-events: auto;
+      visibility: visible;
+    }
+    .bili-ext-setting-group + .bili-ext-setting-group {
+      margin-top: 10px;
+      padding-top: 9px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .bili-ext-setting-title {
+      font-size: 11px;
+      font-weight: 600;
+      color: #9ea3ab;
+      margin-bottom: 6px;
+    }
+    .bili-ext-setting-opts {
+      display: flex;
+      gap: 6px;
+    }
+    .bili-ext-setting-opt {
+      flex: 1;
+      padding: 5px 6px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.05);
+      color: #d7d9dd;
+      font-size: 11px;
+      text-align: center;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+    .bili-ext-setting-opt:hover {
+      background: rgba(255, 255, 255, 0.12);
+    }
+    .bili-ext-setting-opt.active {
+      background: rgba(0, 174, 236, 0.22);
+      border-color: #00aeec;
+      color: #fff;
+      font-weight: 600;
+    }
+
+    /* 顶部三大独立入口 Tab + 滑动指示条 */
     .bili-ext-tabs {
+      position: relative;
       display: flex;
       border-bottom: 1px solid rgba(255, 255, 255, 0.08);
       background: rgba(255, 255, 255, 0.02);
@@ -404,25 +608,48 @@
       font-weight: 600;
       color: #9ea3ab;
       cursor: pointer;
-      border-bottom: 2px solid transparent;
-      transition: color 0.15s, border-color 0.15s;
+      transition: color 0.15s;
+      user-select: none;
     }
     .bili-ext-tab:hover {
       color: #e5e5e5;
     }
     .bili-ext-tab.active {
       color: #00aeec;
-      border-bottom-color: #00aeec;
+    }
+    .bili-ext-tab-indicator {
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      width: 33.3333%;
+      height: 2px;
+      background: #00aeec;
+      transition: transform 250ms cubic-bezier(0.25, 1, 0.5, 1);
+      pointer-events: none;
     }
 
-    .bili-ext-tab-body {
-      display: none;
-      flex-direction: column;
-      flex: 1;
-      min-height: 0;
+    /* 统一高度容器 + iOS 横向滑动切换 */
+    .bili-ext-tabs-viewport {
+      position: relative;
+      width: 100%;
+      height: min(440px, calc(100vh - 200px));
+      overflow: hidden;
     }
-    .bili-ext-tab-body.active {
+    .bili-ext-tabs-track {
       display: flex;
+      width: 300%;
+      height: 100%;
+      transition: transform 250ms cubic-bezier(0.25, 1, 0.5, 1);
+      will-change: transform;
+    }
+    .bili-ext-tab-body {
+      display: flex;
+      flex-direction: column;
+      flex: 0 0 33.3333%;
+      width: 33.3333%;
+      height: 100%;
+      min-height: 0;
+      overflow: hidden;
     }
 
     /* 字幕折叠与双节点滑块控制区（位于预览区下方） */
@@ -603,8 +830,7 @@
       display: flex;
       flex-direction: column;
       gap: 8px;
-      min-height: 140px;
-      max-height: 48vh;
+      min-height: 0;
       contain: layout style;
     }
     .bili-ext-ss-list.folded {
@@ -757,8 +983,7 @@
       flex: 1;
       overflow-y: auto;
       padding: 6px 8px;
-      min-height: 150px;
-      max-height: 44vh;
+      min-height: 0;
       display: flex;
       flex-direction: column;
       gap: 4px;
@@ -823,8 +1048,7 @@
     }
     .bili-ext-dl-preview {
       flex: 1;
-      min-height: 130px;
-      max-height: 36vh;
+      min-height: 0;
       overflow-y: auto;
       background: rgba(0, 0, 0, 0.35);
       border: 1px solid rgba(255, 255, 255, 0.08);
@@ -1587,11 +1811,12 @@
     }
     const currentTime = video.currentTime;
 
-    if (captureCanvas.width !== width || captureCanvas.height !== height) {
-      captureCanvas.width = width;
-      captureCanvas.height = height;
+    const canvas = getCaptureCanvas();
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
     }
-    const ctx = captureCanvas.getContext('2d');
+    const ctx = canvas.getContext('2d');
     ctx.drawImage(video, 0, 0, width, height);
     if (overlaySubtitleText) {
       drawSubtitleOnCanvas(ctx, width, height, overlaySubtitleText);
@@ -1599,17 +1824,18 @@
 
     const thumbW = Math.min(360, width);
     const thumbH = Math.max(1, Math.round((thumbW * height) / width));
-    if (thumbCanvas.width !== thumbW || thumbCanvas.height !== thumbH) {
-      thumbCanvas.width = thumbW;
-      thumbCanvas.height = thumbH;
+    const tCanvas = getThumbCanvas();
+    if (tCanvas.width !== thumbW || tCanvas.height !== thumbH) {
+      tCanvas.width = thumbW;
+      tCanvas.height = thumbH;
     }
-    const tCtx = thumbCanvas.getContext('2d');
-    tCtx.drawImage(captureCanvas, 0, 0, thumbW, thumbH);
+    const tCtx = tCanvas.getContext('2d');
+    tCtx.drawImage(canvas, 0, 0, thumbW, thumbH);
 
     const [fullBlob, thumbBlob] = await Promise.all([
-      canvasToBlobAsync(captureCanvas, 'image/png'),
-      canvasToBlobAsync(thumbCanvas, 'image/webp', 0.85).catch(() =>
-        canvasToBlobAsync(thumbCanvas, 'image/jpeg', 0.85)
+      canvasToBlobAsync(canvas, 'image/png'),
+      canvasToBlobAsync(tCanvas, 'image/webp', 0.85).catch(() =>
+        canvasToBlobAsync(tCanvas, 'image/jpeg', 0.85)
       ),
     ]);
 
@@ -1626,6 +1852,7 @@
 
   async function captureVideoFrame() {
     try {
+      wakeUpPlugin();
       const item = await grabVideoFrameToBlob('', 0);
       state.screenshots.push(item);
       state.panelVisible = true;
@@ -1724,10 +1951,7 @@
       showToast('批量截图中断：' + (err.message || '未知错误'));
     } finally {
       state.subBatchRunning = false;
-      captureCanvas.width = 0;
-      captureCanvas.height = 0;
-      thumbCanvas.width = 0;
-      thumbCanvas.height = 0;
+      releaseCanvases();
       updateSubCaptureFooter();
     }
   }
@@ -1854,6 +2078,145 @@
   // =========================================================================
   // 7. 右下角悬浮球 & 独立三大功能面板 UI
   // =========================================================================
+  const FULL_RING_LEN = 2 * Math.PI * 14;
+  const HALF_RING_LEN = Math.PI * 13.5;
+
+  function clearDormancyTimers() {
+    if (state.sleepWaitTimer) {
+      clearTimeout(state.sleepWaitTimer);
+      state.sleepWaitTimer = null;
+    }
+    if (state.countdownInterval) {
+      clearInterval(state.countdownInterval);
+      state.countdownInterval = null;
+    }
+    state.countdownSec = -1;
+    updateFabCountdownVisuals();
+  }
+
+  function wakeUpPlugin() {
+    clearDormancyTimers();
+    if (!state.isAwake) {
+      state.isAwake = true;
+    }
+    updateFabStatus();
+  }
+
+  function startDormancyCountdown() {
+    clearDormancyTimers();
+    if (!state.isAwake) return;
+    // 第一阶段：5 分钟（300 秒）潜伏等待期
+    state.sleepWaitTimer = setTimeout(() => {
+      state.sleepWaitTimer = null;
+      beginFinalCountdown();
+    }, 300000);
+  }
+
+  function beginFinalCountdown() {
+    if (state.panelVisible || !state.isAwake) return;
+    state.countdownSec = 9;
+    updateFabCountdownVisuals();
+
+    state.countdownInterval = setInterval(() => {
+      if (state.panelVisible || !state.isAwake) {
+        clearDormancyTimers();
+        return;
+      }
+      state.countdownSec -= 1;
+      if (state.countdownSec < 0) {
+        performDeepGarbageCollection();
+        return;
+      }
+      updateFabCountdownVisuals();
+    }, 1000);
+  }
+
+  function performDeepGarbageCollection() {
+    clearDormancyTimers();
+    state.isAwake = false;
+    state.panelVisible = false;
+    state.settingsOpen = false;
+    state.subBatchRunning = false;
+    state.subLoading = false;
+
+    for (const ss of state.screenshots) {
+      releaseScreenshotMemory(ss, null);
+    }
+    state.screenshots = [];
+    state.lastBadgeCount = 0;
+
+    state.subTracks = [];
+    state.subTrackIdx = 0;
+    state.subItems = [];
+    state.subFilteredItems = [];
+    state.subRenderedCount = 0;
+    state.subFilter = '';
+    state.subVideoKey = '';
+    state.lastCheckedSubIdx = -1;
+    clearTimeout(state.subSearchTimer);
+    state.subSearchTimer = null;
+
+    releaseCanvases();
+
+    if (cachedPanel) {
+      cachedPanel.querySelectorAll('.bili-ext-ss-item img').forEach((img) => {
+        img.removeAttribute('src');
+        img.src = '';
+      });
+      cachedPanel.remove();
+      cachedPanel = null;
+    }
+
+    updateFabStatus();
+  }
+
+  function openPanel() {
+    wakeUpPlugin();
+    state.panelVisible = true;
+    if (
+      (state.activeTab === 'subCapture' || state.activeTab === 'subDownload') &&
+      state.subVideoKey !== location.href
+    ) {
+      loadCurrentVideoSubtitles(false);
+    }
+    syncPanelState();
+  }
+
+  function closePanel() {
+    state.panelVisible = false;
+    state.settingsOpen = false;
+    if (cachedPanel && cachedPanel.isConnected) {
+      cachedPanel.querySelector('#bili-ext-settings-popover')?.classList.remove('open');
+    }
+    syncPanelState();
+    startDormancyCountdown();
+  }
+
+  function updateFabCountdownVisuals() {
+    if (!cachedFab || !cachedFab.isConnected) return;
+    const counting = state.countdownSec >= 0;
+    cachedFab.classList.toggle('counting', counting);
+    cachedFab.classList.toggle('ring-mode', state.countdownStyle === 'ring');
+
+    const numEl = cachedFab.querySelector('.bili-ext-fab-countdown');
+    if (numEl) {
+      numEl.textContent = counting ? String(state.countdownSec) : '';
+    }
+
+    const fullPath = cachedFab.querySelector('.bili-ext-fab-ring.full-ring .bili-ext-fab-ring-path');
+    const halfPath = cachedFab.querySelector('.bili-ext-fab-ring.half-ring .bili-ext-fab-ring-path');
+    const progress = counting ? Math.max(0, Math.min(1, state.countdownSec / 9)) : 1;
+
+    if (fullPath) {
+      fullPath.style.strokeDasharray = `${FULL_RING_LEN}`;
+      fullPath.style.strokeDashoffset = `${-FULL_RING_LEN * (1 - progress)}`;
+    }
+    if (halfPath) {
+      halfPath.style.strokeDasharray = `${HALF_RING_LEN}`;
+      halfPath.style.strokeDashoffset = `${-HALF_RING_LEN * (1 - progress)}`;
+    }
+  }
+
   function clampFabBottom(bottom) {
     const maxBottom = Math.max(16, window.innerHeight - 52);
     return Math.max(16, Math.min(maxBottom, Math.round(bottom)));
@@ -1861,9 +2224,16 @@
 
   function applyFabDockPosition(fab) {
     state.fabBottom = clampFabBottom(state.fabBottom);
+    const isFull = state.fabDockMode === 'full';
+    fab.classList.toggle('dock-full', isFull);
     fab.classList.toggle('dock-left', state.fabSide === 'left');
-    fab.style.left = state.fabSide === 'left' ? '0px' : 'auto';
-    fab.style.right = state.fabSide === 'right' ? '0px' : 'auto';
+    if (isFull) {
+      fab.style.left = state.fabSide === 'left' ? '14px' : 'auto';
+      fab.style.right = state.fabSide === 'right' ? '14px' : 'auto';
+    } else {
+      fab.style.left = state.fabSide === 'left' ? '0px' : 'auto';
+      fab.style.right = state.fabSide === 'right' ? '0px' : 'auto';
+    }
     fab.style.bottom = `${state.fabBottom}px`;
     if (cachedPanel && cachedPanel.isConnected) {
       cachedPanel.classList.toggle('dock-left', state.fabSide === 'left');
@@ -1875,11 +2245,19 @@
 
     const fab = document.createElement('div');
     fab.id = 'bili-ext-fab';
+    fab.className = 'dormant';
     fab.title = '点击打开/收起截图与字幕工具（可拖动至左右边缘停靠）';
     fab.innerHTML = `
       <div class="bili-ext-fab-icon">
-        <svg viewBox="0 0 24 24">
+        <svg class="bili-ext-fab-svg" viewBox="0 0 24 24">
           <path d="M4 5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H4zm0 2h16v10H4V7zm3 2.5A1.5 1.5 0 1 0 7 12.5a1.5 1.5 0 0 0 0-3zm11 5.5-3.5-4.5-2.8 3.5-1.7-2.2L6 15h12z"/>
+        </svg>
+        <span class="bili-ext-fab-countdown"></span>
+        <svg class="bili-ext-fab-ring full-ring" viewBox="0 0 32 32">
+          <circle class="bili-ext-fab-ring-path" cx="16" cy="16" r="14" transform="rotate(180 16 16)" />
+        </svg>
+        <svg class="bili-ext-fab-ring half-ring" viewBox="0 0 32 32">
+          <path class="bili-ext-fab-ring-path" d="M 14.5 2.5 A 13.5 13.5 0 0 0 14.5 29.5" />
         </svg>
       </div>
       <span id="bili-ext-fab-badge">0</span>
@@ -1887,6 +2265,7 @@
     document.body.appendChild(fab);
     cachedFab = fab;
     applyFabDockPosition(fab);
+    updateFabCountdownVisuals();
 
     let dragging = false;
     let moved = false;
@@ -1937,8 +2316,11 @@
         GM_setValue(STORAGE_KEY_FAB_BOTTOM, state.fabBottom);
         applyFabDockPosition(fab);
       } else if (e.type === 'pointerup') {
-        state.panelVisible = !state.panelVisible;
-        syncPanelState();
+        if (state.panelVisible) {
+          closePanel();
+        } else {
+          openPanel();
+        }
       }
     };
 
@@ -1959,11 +2341,21 @@
 
   function updateFabStatus() {
     const fab = ensureFloatingButton();
+    fab.classList.toggle('dormant', !state.isAwake);
     fab.classList.toggle('active', state.panelVisible);
     const badge = fab.querySelector('#bili-ext-fab-badge');
     const count = state.screenshots.length;
     badge.textContent = count > 99 ? '99+' : String(count);
-    badge.classList.toggle('show', count > 0);
+    const shouldShow = state.isAwake && count > 0;
+    badge.classList.toggle('show', shouldShow);
+    if (shouldShow && count > state.lastBadgeCount) {
+      badge.classList.remove('bump');
+      void badge.offsetWidth;
+      badge.classList.add('bump');
+    } else if (!shouldShow) {
+      badge.classList.remove('bump');
+    }
+    state.lastBadgeCount = count;
   }
 
   function ensureScreenshotPanel() {
@@ -1975,8 +2367,26 @@
       <div class="bili-ext-ss-header">
         <span class="bili-ext-ss-title">视频截图与字幕工具</span>
         <div class="bili-ext-ss-header-actions">
+          <button class="bili-ext-btn-sm bili-ext-gear-btn" data-action="settings" title="悬浮球与倒计时设置">⚙️</button>
           <button class="bili-ext-btn-sm primary" data-action="capture" title="快捷键 Shift+S">+ 截一帧</button>
           <button class="bili-ext-btn-sm" data-action="close">收起</button>
+        </div>
+      </div>
+
+      <div class="bili-ext-settings-popover" id="bili-ext-settings-popover">
+        <div class="bili-ext-setting-group">
+          <div class="bili-ext-setting-title">悬浮球停靠模式</div>
+          <div class="bili-ext-setting-opts">
+            <button type="button" class="bili-ext-setting-opt ${state.fabDockMode === 'half' ? 'active' : ''}" data-dock-mode="half">半隐藏模式</button>
+            <button type="button" class="bili-ext-setting-opt ${state.fabDockMode === 'full' ? 'active' : ''}" data-dock-mode="full">全图标模式</button>
+          </div>
+        </div>
+        <div class="bili-ext-setting-group">
+          <div class="bili-ext-setting-title">10 秒预警倒计时样式</div>
+          <div class="bili-ext-setting-opts">
+            <button type="button" class="bili-ext-setting-opt ${state.countdownStyle === 'ring' ? 'active' : ''}" data-cd-style="ring">外圈进度环+数字</button>
+            <button type="button" class="bili-ext-setting-opt ${state.countdownStyle === 'text' ? 'active' : ''}" data-cd-style="text">仅数字倒计时</button>
+          </div>
         </div>
       </div>
 
@@ -1984,8 +2394,11 @@
         <div class="bili-ext-tab active" data-tab="screenshots">🖼️ 长图截图 (0)</div>
         <div class="bili-ext-tab" data-tab="subCapture">💬 字幕快截</div>
         <div class="bili-ext-tab" data-tab="subDownload">📄 字幕下载</div>
+        <div class="bili-ext-tab-indicator" id="bili-ext-tab-indicator"></div>
       </div>
 
+      <div class="bili-ext-tabs-viewport">
+        <div class="bili-ext-tabs-track" id="bili-ext-tabs-track">
       <!-- Tab 1: 长图截图 -->
       <div class="bili-ext-tab-body active" data-tab-body="screenshots">
         <div class="bili-ext-ss-list" id="bili-ext-ss-list">
@@ -2114,17 +2527,57 @@
           </div>
         </div>
       </div>
+        </div>
+      </div>
     `;
 
     document.body.appendChild(panel);
     cachedPanel = panel;
 
+    const settingsPopover = panel.querySelector('#bili-ext-settings-popover');
+    const gearBtn = panel.querySelector('[data-action="settings"]');
+    gearBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.settingsOpen = !state.settingsOpen;
+      settingsPopover.classList.toggle('open', state.settingsOpen);
+    });
+    settingsPopover.addEventListener('click', (e) => e.stopPropagation());
+
+    settingsPopover.querySelectorAll('[data-dock-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.fabDockMode = btn.dataset.dockMode === 'full' ? 'full' : 'half';
+        writeLocalPref(LS_KEY_DOCK_MODE, state.fabDockMode);
+        settingsPopover.querySelectorAll('[data-dock-mode]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.dockMode === state.fabDockMode);
+        });
+        if (cachedFab && cachedFab.isConnected) {
+          applyFabDockPosition(cachedFab);
+          updateFabCountdownVisuals();
+        }
+      });
+    });
+
+    settingsPopover.querySelectorAll('[data-cd-style]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.countdownStyle = btn.dataset.cdStyle === 'text' ? 'text' : 'ring';
+        writeLocalPref(LS_KEY_COUNTDOWN_STYLE, state.countdownStyle);
+        settingsPopover.querySelectorAll('[data-cd-style]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.cdStyle === state.countdownStyle);
+        });
+        updateFabCountdownVisuals();
+      });
+    });
+
+    panel.addEventListener('click', () => {
+      if (state.settingsOpen) {
+        state.settingsOpen = false;
+        settingsPopover.classList.remove('open');
+      }
+    });
+
     panel.querySelector('[data-action="capture"]').addEventListener('click', captureVideoFrame);
     panel.querySelector('[data-action="clear"]').addEventListener('click', clearAllScreenshots);
-    panel.querySelector('[data-action="close"]').addEventListener('click', () => {
-      state.panelVisible = false;
-      syncPanelState();
-    });
+    panel.querySelector('[data-action="close"]').addEventListener('click', closePanel);
 
     panel.querySelectorAll('.bili-ext-tab').forEach((tabEl) => {
       tabEl.addEventListener('click', () => {
@@ -2253,13 +2706,25 @@
     return panel;
   }
 
+  const TAB_INDEX_MAP = {
+    screenshots: 0,
+    subCapture: 1,
+    subDownload: 2,
+  };
+
   function syncTabVisibility(panel) {
+    const idx = TAB_INDEX_MAP[state.activeTab] ?? 0;
     panel.querySelectorAll('.bili-ext-tab').forEach((t) => {
       t.classList.toggle('active', t.dataset.tab === state.activeTab);
     });
-    panel.querySelectorAll('.bili-ext-tab-body').forEach((b) => {
-      b.classList.toggle('active', b.dataset.tabBody === state.activeTab);
-    });
+    const indicator = panel.querySelector('#bili-ext-tab-indicator');
+    if (indicator) {
+      indicator.style.transform = `translateX(${idx * 100}%)`;
+    }
+    const track = panel.querySelector('#bili-ext-tabs-track');
+    if (track) {
+      track.style.transform = `translateX(${-idx * (100 / 3)}%)`;
+    }
     if (state.activeTab === 'screenshots') {
       requestAnimationFrame(() => applyFoldPreviewStyles(panel));
     }
@@ -2628,8 +3093,12 @@
 
   function syncPanelState(rebuildEmptyIfNeeded = true) {
     updateFabStatus();
+    if (!state.panelVisible && (!cachedPanel || !cachedPanel.isConnected)) return;
     const panel = ensureScreenshotPanel();
     panel.classList.toggle('dock-left', state.fabSide === 'left');
+    if (state.panelVisible && !panel.classList.contains('visible')) {
+      void panel.offsetWidth;
+    }
     panel.classList.toggle('visible', state.panelVisible);
     syncTabVisibility(panel);
 
@@ -2752,6 +3221,10 @@
     if (state.fpsPopoverOpen && mountedFrameBtn && !mountedFrameBtn.contains(e.target)) {
       state.fpsPopoverOpen = false;
       mountedFrameBtn.querySelector('.bili-ext-fps-popover')?.classList.remove('open');
+    }
+    if (state.settingsOpen && cachedPanel && !cachedPanel.contains(e.target)) {
+      state.settingsOpen = false;
+      cachedPanel.querySelector('#bili-ext-settings-popover')?.classList.remove('open');
     }
   });
 
