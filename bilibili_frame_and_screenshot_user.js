@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili & YouTube 逐帧播放、AI字幕下载与长图拼合
 // @namespace    https://github.com/user/bilibili-frame-screenshot
-// @version      1.5.0
+// @version      1.6.0
 // @description  适配 Bilibili 与 YouTube：右下角悬浮球独立入口，分开提供「长图截图」「字幕快截」「字幕下载」三大面板；支持 Shift/Ctrl/Shift+Ctrl 多倍率逐帧播放、Shift+S 快捷截图、720p 字幕批量截图、SRT/ASS/MD/TXT 导出、原图缩略图分离防卡顿、正序长图拼合及双节点滑块字幕折叠
 // @author       Custom
 // @match        https://www.bilibili.com/video/*
@@ -36,17 +36,22 @@
   const STORAGE_KEY_BOTTOM_CROP = 'bili_ext_bottom_crop';
   const STORAGE_KEY_BURN_SUB = 'bili_ext_burn_sub';
   const STORAGE_KEY_SUB_FMT = 'bili_ext_sub_fmt';
+  const STORAGE_KEY_FAB_SIDE = 'bili_ext_fab_side';
+  const STORAGE_KEY_FAB_BOTTOM = 'bili_ext_fab_bottom';
 
   const state = {
     fps: Number(GM_getValue(STORAGE_KEY_FPS, 30)) || 30,
     autoPause: GM_getValue(STORAGE_KEY_AUTOPAUSE, true),
     burnSubtitle: GM_getValue(STORAGE_KEY_BURN_SUB, false),
     subExportFmt: GM_getValue(STORAGE_KEY_SUB_FMT, 'srt'),
+    fabSide: GM_getValue(STORAGE_KEY_FAB_SIDE, 'right') === 'left' ? 'left' : 'right',
+    fabBottom: Number(GM_getValue(STORAGE_KEY_FAB_BOTTOM, 120)),
     // screenshots: { id, blob, thumbUrl, width, height, timestamp, timeText }
     screenshots: [],
     panelVisible: false,
     activeTab: 'screenshots', // 'screenshots' | 'subCapture' | 'subDownload'
     subtitleFold: false,
+    previewZoom: 100, // 50 ~ 300, step 25
     topCropPct: Number(GM_getValue(STORAGE_KEY_TOP_CROP, 78)),
     bottomCropPct: Number(GM_getValue(STORAGE_KEY_BOTTOM_CROP, 96)),
     toastTimer: null,
@@ -57,7 +62,10 @@
     subTracks: [],
     subTrackIdx: 0,
     subItems: [],
+    subFilteredItems: [],
+    subRenderedCount: 0,
     subFilter: '',
+    subSearchTimer: null,
     subLoading: false,
     subBatchRunning: false,
     subVideoKey: '',
@@ -69,6 +77,9 @@
   }
   if (isNaN(state.bottomCropPct) || state.bottomCropPct <= state.topCropPct || state.bottomCropPct > 100) {
     state.bottomCropPct = 96;
+  }
+  if (isNaN(state.fabBottom) || state.fabBottom < 12) {
+    state.fabBottom = 120;
   }
 
   let mountedSsBtn = null;
@@ -211,18 +222,19 @@
       opacity: 1;
     }
 
-    /* 右下角独立悬浮球入口 */
+    /* 贴边自动半隐藏悬浮球入口（类似沉浸式翻译） */
     #bili-ext-fab {
       position: fixed;
-      right: 24px;
-      bottom: 28px;
-      width: 46px;
-      height: 46px;
-      border-radius: 50%;
-      background: linear-gradient(135deg, #00aeec, #008ac5);
-      color: #fff;
-      box-shadow: 0 6px 18px rgba(0, 174, 236, 0.38);
-      border: 2px solid rgba(255, 255, 255, 0.25);
+      right: 0;
+      bottom: 120px;
+      box-sizing: border-box;
+      padding: 3px 8px 3px 3px;
+      border-radius: 999px 0 0 999px;
+      background: rgba(24, 25, 28, 0.78);
+      backdrop-filter: blur(6px);
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.32);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-right: none;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -230,51 +242,93 @@
       z-index: 100000;
       user-select: none;
       touch-action: none;
-      transition: transform 0.15s ease, box-shadow 0.15s ease;
+      opacity: 0.72;
+      transform: translateX(52%);
+      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, box-shadow 0.2s ease;
     }
-    #bili-ext-fab:hover {
-      transform: scale(1.07);
-      box-shadow: 0 8px 22px rgba(0, 174, 236, 0.52);
+    #bili-ext-fab.dock-left {
+      left: 0;
+      right: auto;
+      padding: 3px 3px 3px 8px;
+      border-radius: 0 999px 999px 0;
+      border-right: 1px solid rgba(255, 255, 255, 0.1);
+      border-left: none;
+      transform: translateX(-52%);
     }
+    #bili-ext-fab:hover,
     #bili-ext-fab.active {
+      opacity: 1;
+      transform: translateX(0);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+    }
+    #bili-ext-fab.dragging {
+      transition: none;
+      opacity: 1;
+      transform: none;
+      padding: 3px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      cursor: grabbing;
+    }
+    .bili-ext-fab-icon {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #00aeec, #008ac5);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 1px 4px rgba(0, 174, 236, 0.35);
+      transition: background 0.2s ease, transform 0.15s ease;
+      pointer-events: none;
+    }
+    #bili-ext-fab:hover .bili-ext-fab-icon {
+      transform: scale(1.04);
+    }
+    #bili-ext-fab.active .bili-ext-fab-icon {
       background: linear-gradient(135deg, #fb7299, #e55982);
-      box-shadow: 0 6px 18px rgba(251, 114, 153, 0.45);
+      box-shadow: 0 1px 5px rgba(251, 114, 153, 0.45);
     }
     #bili-ext-fab svg {
-      width: 22px;
-      height: 22px;
+      width: 16px;
+      height: 16px;
       fill: currentColor;
       pointer-events: none;
     }
     #bili-ext-fab-badge {
       position: absolute;
       top: -4px;
-      right: -4px;
-      min-width: 18px;
-      height: 18px;
+      left: -4px;
+      min-width: 16px;
+      height: 16px;
       padding: 0 4px;
-      border-radius: 9px;
+      border-radius: 8px;
       background: #fb7299;
       color: #fff;
-      font-size: 11px;
+      font-size: 10px;
       font-weight: 700;
-      line-height: 18px;
+      line-height: 16px;
       text-align: center;
       border: 1.5px solid #18191c;
       display: none;
       pointer-events: none;
     }
+    #bili-ext-fab.dock-left #bili-ext-fab-badge {
+      left: auto;
+      right: -4px;
+    }
     #bili-ext-fab-badge.show {
       display: block;
     }
 
-    /* 主面板（固定在右侧，留出右下角悬浮球位置） */
+    /* 主面板（固定在对应侧边，留出悬浮球位置） */
     #bili-ext-ss-panel {
       position: fixed;
-      bottom: 86px;
-      right: 24px;
+      bottom: 68px;
+      right: 16px;
       width: 380px;
-      max-height: calc(100vh - 120px);
+      max-height: calc(100vh - 100px);
       background: rgba(24, 25, 28, 0.96);
       border: 1px solid rgba(255, 255, 255, 0.14);
       border-radius: 12px;
@@ -285,6 +339,10 @@
       flex-direction: column;
       overflow: hidden;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    #bili-ext-ss-panel.dock-left {
+      left: 16px;
+      right: auto;
     }
     #bili-ext-ss-panel.visible {
       display: flex;
@@ -364,11 +422,59 @@
       display: flex;
     }
 
-    /* 字幕折叠与双节点滑块控制区 */
+    /* 字幕折叠与双节点滑块控制区（位于预览区下方） */
     .bili-ext-ss-controls {
-      padding: 10px 12px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 8px 12px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
       background: rgba(255, 255, 255, 0.02);
+    }
+    /* 图片预览缩放控制栏 */
+    .bili-ext-zoom-bar {
+      padding: 7px 12px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(255, 255, 255, 0.025);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: #c9ccd1;
+    }
+    .bili-ext-zoom-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .bili-ext-zoom-btn {
+      min-width: 28px;
+      height: 24px;
+      padding: 0 7px;
+      border-radius: 5px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.08);
+      color: #f1f2f3;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .bili-ext-zoom-btn:hover:not(:disabled) {
+      background: rgba(0, 174, 236, 0.28);
+      border-color: rgba(0, 174, 236, 0.65);
+    }
+    .bili-ext-zoom-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+    .bili-ext-zoom-val {
+      min-width: 40px;
+      text-align: center;
+      font-family: monospace;
+      font-size: 12px;
+      color: #fff;
+      font-weight: 600;
     }
     .bili-ext-switch-row {
       display: flex;
@@ -540,10 +646,21 @@
       border-bottom: none;
     }
 
+    .bili-ext-ss-zoom-viewport {
+      position: relative;
+      width: 100%;
+      overflow: hidden;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+    }
     .bili-ext-ss-crop-box {
       position: relative;
       width: 100%;
       overflow: hidden;
+      transform-origin: center bottom;
+      will-change: transform;
+      flex-shrink: 0;
     }
     .bili-ext-ss-crop-box img {
       display: block;
@@ -649,6 +766,8 @@
       font-size: 12px;
       line-height: 1.45;
       cursor: pointer;
+      content-visibility: auto;
+      contain-intrinsic-size: 0 34px;
     }
     .bili-ext-sub-item:hover {
       background: rgba(255, 255, 255, 0.07);
@@ -756,12 +875,13 @@
     }
     .bili-ext-ss-footer button {
       flex: 1;
-      padding: 7px 10px;
+      padding: 7px 6px;
       border-radius: 6px;
       border: none;
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
+      white-space: nowrap;
     }
     .bili-ext-ss-footer button:disabled {
       opacity: 0.45;
@@ -770,6 +890,13 @@
     .bili-ext-btn-stitch {
       background: linear-gradient(135deg, #00aeec, #008ac5);
       color: #fff;
+    }
+    .bili-ext-btn-zip {
+      background: linear-gradient(135deg, #2fb886, #229a6f);
+      color: #fff;
+    }
+    .bili-ext-btn-zip:hover:not(:disabled) {
+      filter: brightness(1.08);
     }
     .bili-ext-btn-copy {
       background: rgba(255, 255, 255, 0.12);
@@ -911,6 +1038,133 @@
     setTimeout(() => URL.revokeObjectURL(url), 4000);
   }
 
+  let crc32TableCache = null;
+  function getCrc32Table() {
+    if (crc32TableCache) return crc32TableCache;
+    const table = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) {
+        c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      }
+      table[i] = c >>> 0;
+    }
+    crc32TableCache = table;
+    return table;
+  }
+
+  function computeCrc32(bytes) {
+    const table = getCrc32Table();
+    let crc = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) {
+      crc = table[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  }
+
+  // 零依赖纯 JS 无压缩 (STORE) ZIP 打包：PNG 本身已压缩，无压缩打包速度极快且零内存拷贝峰值
+  async function buildZipBlob(entries) {
+    const encoder = new TextEncoder();
+    const now = new Date();
+    const dosTime = ((now.getHours() & 0x1f) << 11) | ((now.getMinutes() & 0x3f) << 5) | ((now.getSeconds() >> 1) & 0x1f);
+    const dosDate = (((Math.max(1980, now.getFullYear()) - 1980) & 0x7f) << 9) | (((now.getMonth() + 1) & 0x0f) << 5) | (now.getDate() & 0x1f);
+
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+
+    for (const entry of entries) {
+      const nameBytes = encoder.encode(entry.name);
+      const buf = await entry.blob.arrayBuffer();
+      const crc = computeCrc32(new Uint8Array(buf));
+      const size = buf.byteLength;
+
+      const lh = new ArrayBuffer(30 + nameBytes.length);
+      const lhv = new DataView(lh);
+      lhv.setUint32(0, 0x04034b50, true);
+      lhv.setUint16(4, 20, true);
+      lhv.setUint16(6, 0x0800, true); // UTF-8 文件名
+      lhv.setUint16(8, 0, true);      // STORE
+      lhv.setUint16(10, dosTime, true);
+      lhv.setUint16(12, dosDate, true);
+      lhv.setUint32(14, crc, true);
+      lhv.setUint32(18, size, true);
+      lhv.setUint32(22, size, true);
+      lhv.setUint16(26, nameBytes.length, true);
+      lhv.setUint16(28, 0, true);
+      new Uint8Array(lh, 30).set(nameBytes);
+
+      localParts.push(new Uint8Array(lh), entry.blob);
+
+      const ch = new ArrayBuffer(46 + nameBytes.length);
+      const chv = new DataView(ch);
+      chv.setUint32(0, 0x02014b50, true);
+      chv.setUint16(4, 20, true);
+      chv.setUint16(6, 20, true);
+      chv.setUint16(8, 0x0800, true);
+      chv.setUint16(10, 0, true);
+      chv.setUint16(12, dosTime, true);
+      chv.setUint16(14, dosDate, true);
+      chv.setUint32(16, crc, true);
+      chv.setUint32(20, size, true);
+      chv.setUint32(24, size, true);
+      chv.setUint16(28, nameBytes.length, true);
+      chv.setUint16(30, 0, true);
+      chv.setUint16(32, 0, true);
+      chv.setUint16(34, 0, true);
+      chv.setUint16(36, 0, true);
+      chv.setUint32(38, 0, true);
+      chv.setUint32(42, offset, true);
+      new Uint8Array(ch, 46).set(nameBytes);
+
+      centralParts.push(new Uint8Array(ch));
+      offset += 30 + nameBytes.length + size;
+    }
+
+    const centralSize = centralParts.reduce((sum, part) => sum + part.byteLength, 0);
+    const eocd = new ArrayBuffer(22);
+    const ev = new DataView(eocd);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, entries.length, true);
+    ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, centralSize, true);
+    ev.setUint32(16, offset, true);
+    ev.setUint16(20, 0, true);
+
+    return new Blob([...localParts, ...centralParts, new Uint8Array(eocd)], { type: 'application/zip' });
+  }
+
+  async function exportScreenshotsAsZip(items, zipTag = '截图') {
+    if (!items || items.length === 0) {
+      showToast('暂无可打包下载的截图');
+      return;
+    }
+    try {
+      showToast(`正在打包 ${items.length} 张图片为 ZIP...`);
+      const padLen = Math.max(3, String(items.length).length);
+      const entries = items.map((ss, idx) => {
+        const num = String(idx + 1).padStart(padLen, '0');
+        const safeTime = (ss.timeText || '00-00').replace(/[:]/g, '-');
+        const subHint = ss.subtitleText
+          ? '_' + ss.subtitleText.replace(/[\\/:*?"<>|\r\n]+/g, '').trim().slice(0, 18)
+          : '';
+        return {
+          name: `${num}_${safeTime}${subHint}.png`,
+          blob: ss.blob,
+        };
+      });
+      const zipBlob = await buildZipBlob(entries);
+      const filename = `${getVideoTitleSafe()}_${zipTag}_${items.length}张.zip`;
+      downloadBlob(zipBlob, filename);
+      showToast(`已打包下载 ${items.length} 张图片 (ZIP)`);
+    } catch (err) {
+      console.error('[BiliExt] ZIP 打包失败:', err);
+      showToast('ZIP 打包失败：' + (err.message || '未知错误'));
+    }
+  }
+
   // =========================================================================
   // 4. 功能一：逐帧播放 & 快捷键（含 Shift+S 快捷截图）
   // =========================================================================
@@ -1040,13 +1294,20 @@
     const body = json?.body || [];
     return body
       .filter((item) => item && typeof item.content === 'string' && item.content.trim() !== '')
-      .map((item, idx) => ({
-        idx,
-        from: Number(item.from) || 0,
-        to: Number(item.to) || Number(item.from) + 1,
-        text: item.content.trim(),
-        selected: false,
-      }));
+      .map((item, idx) => {
+        const from = Number(item.from) || 0;
+        const to = Number(item.to) || from + 1;
+        const text = item.content.trim();
+        return {
+          idx,
+          from,
+          to,
+          text,
+          textLower: text.toLowerCase(),
+          timeLabel: formatTime(from, false),
+          selected: false,
+        };
+      });
   }
 
   async function fetchYouTubeSubTracks() {
@@ -1104,7 +1365,15 @@
       if (!text) continue;
       const from = ev.tStartMs / 1000;
       const to = (ev.tStartMs + (ev.dDurationMs || 2000)) / 1000;
-      items.push({ idx: idx++, from, to, text, selected: false });
+      items.push({
+        idx: idx++,
+        from,
+        to,
+        text,
+        textLower: text.toLowerCase(),
+        timeLabel: formatTime(from, false),
+        selected: false,
+      });
     }
     return items;
   }
@@ -1391,7 +1660,7 @@
     });
   }
 
-  async function batchCaptureSelectedSubtitles() {
+  async function batchCaptureSelectedSubtitles(downloadZipAfter = false) {
     const selected = state.subItems.filter((s) => s.selected).sort((a, b) => a.from - b.from);
     if (selected.length === 0 || state.subBatchRunning) return;
 
@@ -1401,26 +1670,46 @@
       return;
     }
 
+    // 使用「字幕快截」时自动清理此前已截取的图片，避免混入旧画面并释放内存
+    if (state.screenshots.length > 0) {
+      clearAllScreenshots(true);
+    }
+
     state.subBatchRunning = true;
-    renderSubtitlesTab();
+    updateSubCaptureFooter(`截取中 (0/${selected.length})...`);
     if (!video.paused) video.pause();
 
     let count = 0;
+    const panel = ensureScreenshotPanel();
+    const listEl = panel.querySelector('#bili-ext-ss-list');
+    const emptyEl = listEl.querySelector('.bili-ext-ss-empty');
+    if (emptyEl) emptyEl.remove();
+
     try {
       for (const sub of selected) {
         if (!state.subBatchRunning) break;
         const midTime = (sub.from + sub.to) / 2;
+        const progressText = `截取中 (${count + 1}/${selected.length})...`;
         showToast(`正在截取字幕 (${count + 1}/${selected.length})...`);
+        updateSubCaptureFooter(progressText);
         await seekAndWaitFrame(video, midTime);
         const item = await grabVideoFrameToBlob(state.burnSubtitle ? sub.text : '', 720);
+        item.subtitleText = sub.text;
         state.screenshots.push(item);
-        appendScreenshotItem(item);
+        listEl.appendChild(createScreenshotItemElement(item, state.screenshots.length - 1));
         count++;
+        updateFabStatus();
         await new Promise((r) => setTimeout(r, 15));
       }
-      state.activeTab = 'screenshots';
-      syncPanelState();
-      showToast(`已完成 ${count} 张字幕截图（720p），可直接拼合长图`);
+
+      if (downloadZipAfter && state.screenshots.length > 0) {
+        syncPanelState(false);
+        await exportScreenshotsAsZip(state.screenshots, '字幕截图');
+      } else {
+        state.activeTab = 'screenshots';
+        syncPanelState();
+        showToast(`已完成 ${count} 张字幕截图（720p），可直接拼合长图`);
+      }
     } catch (err) {
       console.error('[BiliExt] 批量字幕截图出错:', err);
       showToast('批量截图中断：' + (err.message || '未知错误'));
@@ -1430,7 +1719,7 @@
       captureCanvas.height = 0;
       thumbCanvas.width = 0;
       thumbCanvas.height = 0;
-      renderSubtitlesTab();
+      updateSubCaptureFooter();
     }
   }
 
@@ -1537,7 +1826,7 @@
     }
   }
 
-  function clearAllScreenshots() {
+  function clearAllScreenshots(silent = false) {
     const panel = cachedPanel;
     if (panel) {
       panel.querySelectorAll('.bili-ext-ss-item img').forEach((img) => {
@@ -1550,41 +1839,61 @@
     }
     state.screenshots = [];
     syncPanelState();
-    showToast('已清空截图并释放内存');
+    if (!silent) showToast('已清空截图并释放内存');
   }
 
   // =========================================================================
   // 7. 右下角悬浮球 & 独立三大功能面板 UI
   // =========================================================================
+  function clampFabBottom(bottom) {
+    const maxBottom = Math.max(16, window.innerHeight - 52);
+    return Math.max(16, Math.min(maxBottom, Math.round(bottom)));
+  }
+
+  function applyFabDockPosition(fab) {
+    state.fabBottom = clampFabBottom(state.fabBottom);
+    fab.classList.toggle('dock-left', state.fabSide === 'left');
+    fab.style.left = state.fabSide === 'left' ? '0px' : 'auto';
+    fab.style.right = state.fabSide === 'right' ? '0px' : 'auto';
+    fab.style.bottom = `${state.fabBottom}px`;
+    if (cachedPanel && cachedPanel.isConnected) {
+      cachedPanel.classList.toggle('dock-left', state.fabSide === 'left');
+    }
+  }
+
   function ensureFloatingButton() {
     if (cachedFab && cachedFab.isConnected) return cachedFab;
 
     const fab = document.createElement('div');
     fab.id = 'bili-ext-fab';
-    fab.title = '点击打开/收起截图与字幕工具（可拖动位置）';
+    fab.title = '点击打开/收起截图与字幕工具（可拖动至左右边缘停靠）';
     fab.innerHTML = `
-      <svg viewBox="0 0 24 24">
-        <path d="M4 5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H4zm0 2h16v10H4V7zm3 2.5A1.5 1.5 0 1 0 7 12.5a1.5 1.5 0 0 0 0-3zm11 5.5-3.5-4.5-2.8 3.5-1.7-2.2L6 15h12z"/>
-      </svg>
+      <div class="bili-ext-fab-icon">
+        <svg viewBox="0 0 24 24">
+          <path d="M4 5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H4zm0 2h16v10H4V7zm3 2.5A1.5 1.5 0 1 0 7 12.5a1.5 1.5 0 0 0 0-3zm11 5.5-3.5-4.5-2.8 3.5-1.7-2.2L6 15h12z"/>
+        </svg>
+      </div>
       <span id="bili-ext-fab-badge">0</span>
     `;
     document.body.appendChild(fab);
     cachedFab = fab;
+    applyFabDockPosition(fab);
 
     let dragging = false;
     let moved = false;
     let startX = 0;
     let startY = 0;
-    let origRight = 24;
-    let origBottom = 28;
+    let origLeft = 0;
+    let origBottom = state.fabBottom;
 
     fab.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
       dragging = true;
       moved = false;
       startX = e.clientX;
       startY = e.clientY;
       const rect = fab.getBoundingClientRect();
-      origRight = window.innerWidth - rect.right;
+      origLeft = rect.left;
       origBottom = window.innerHeight - rect.bottom;
       fab.setPointerCapture(e.pointerId);
     });
@@ -1593,23 +1902,48 @@
       if (!dragging) return;
       const dx = e.clientX - startX;
       const dy = e.clientY - startY;
-      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
+      if (!moved && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) {
+        moved = true;
+        fab.classList.add('dragging');
+      }
       if (!moved) return;
 
-      const nextRight = Math.max(8, Math.min(window.innerWidth - 54, origRight - dx));
-      const nextBottom = Math.max(8, Math.min(window.innerHeight - 54, origBottom - dy));
-      fab.style.right = `${nextRight}px`;
+      const nextLeft = Math.max(4, Math.min(window.innerWidth - 42, origLeft + dx));
+      const nextBottom = clampFabBottom(origBottom - dy);
+      fab.style.left = `${nextLeft}px`;
+      fab.style.right = 'auto';
       fab.style.bottom = `${nextBottom}px`;
     });
 
-    fab.addEventListener('pointerup', () => {
+    const finishDrag = (e) => {
       if (!dragging) return;
       dragging = false;
-      if (!moved) {
+      if (moved) {
+        fab.classList.remove('dragging');
+        const rect = fab.getBoundingClientRect();
+        const centerX = rect.left + rect.width / 2;
+        state.fabSide = centerX < window.innerWidth / 2 ? 'left' : 'right';
+        state.fabBottom = clampFabBottom(window.innerHeight - rect.bottom);
+        GM_setValue(STORAGE_KEY_FAB_SIDE, state.fabSide);
+        GM_setValue(STORAGE_KEY_FAB_BOTTOM, state.fabBottom);
+        applyFabDockPosition(fab);
+      } else if (e.type === 'pointerup') {
         state.panelVisible = !state.panelVisible;
         syncPanelState();
       }
-    });
+    };
+
+    fab.addEventListener('pointerup', finishDrag);
+    fab.addEventListener('pointercancel', finishDrag);
+
+    if (!window.__biliExtFabResizeBound) {
+      window.__biliExtFabResizeBound = true;
+      window.addEventListener('resize', () => {
+        if (cachedFab && cachedFab.isConnected) {
+          applyFabDockPosition(cachedFab);
+        }
+      });
+    }
 
     return fab;
   }
@@ -1645,6 +1979,14 @@
 
       <!-- Tab 1: 长图截图 -->
       <div class="bili-ext-tab-body active" data-tab-body="screenshots">
+        <div class="bili-ext-ss-list" id="bili-ext-ss-list">
+          <div class="bili-ext-ss-empty">
+            暂无截图。<br/>
+            按 <kbd style="background:rgba(255,255,255,.15);padding:1px 5px;border-radius:3px;">Shift + S</kbd> 或点击「+ 截一帧」，<br/>
+            最早截取的画面将排在最上方，方便拼合长图。
+          </div>
+        </div>
+
         <div class="bili-ext-ss-controls">
           <div class="bili-ext-switch-row">
             <span>保留字幕（折叠其余图片）</span>
@@ -1673,17 +2015,20 @@
           </div>
         </div>
 
-        <div class="bili-ext-ss-list" id="bili-ext-ss-list">
-          <div class="bili-ext-ss-empty">
-            暂无截图。<br/>
-            按 <kbd style="background:rgba(255,255,255,.15);padding:1px 5px;border-radius:3px;">Shift + S</kbd> 或点击「+ 截一帧」，<br/>
-            最早截取的画面将排在最上方，方便拼合长图。
+        <div class="bili-ext-zoom-bar">
+          <span>预览缩放（底部居中）</span>
+          <div class="bili-ext-zoom-actions">
+            <button class="bili-ext-zoom-btn" id="bili-ext-zoom-out" title="缩小 25%">➖</button>
+            <span class="bili-ext-zoom-val" id="bili-ext-zoom-val">${state.previewZoom}%</span>
+            <button class="bili-ext-zoom-btn" id="bili-ext-zoom-in" title="放大 25%">➕</button>
+            <button class="bili-ext-zoom-btn" id="bili-ext-zoom-reset" title="还原为 100%">🔁 还原</button>
           </div>
         </div>
 
         <div class="bili-ext-ss-footer">
-          <button class="bili-ext-btn-stitch" id="bili-ext-btn-stitch" disabled>下载拼合长图</button>
+          <button class="bili-ext-btn-stitch" id="bili-ext-btn-stitch" disabled>拼合长图</button>
           <button class="bili-ext-btn-copy" id="bili-ext-btn-copy" disabled>复制长图</button>
+          <button class="bili-ext-btn-zip" id="bili-ext-btn-zip" disabled title="将当前所有截图原图打包为 ZIP 下载（适合导入 PS 拼接）">一键下载</button>
         </div>
       </div>
 
@@ -1719,6 +2064,7 @@
 
         <div class="bili-ext-ss-footer">
           <button class="bili-ext-btn-stitch" id="bili-ext-btn-sub-capture" disabled>批量截取选中字幕 (0)</button>
+          <button class="bili-ext-btn-zip" id="bili-ext-btn-sub-zip" disabled title="截取选中字幕画面并直接打包为 ZIP 下载">一键下载</button>
         </div>
       </div>
 
@@ -1795,33 +2141,94 @@
 
     panel.querySelector('#bili-ext-btn-stitch').addEventListener('click', () => exportStitchedImage('download'));
     panel.querySelector('#bili-ext-btn-copy').addEventListener('click', () => exportStitchedImage('copy'));
+    panel.querySelector('#bili-ext-btn-zip').addEventListener('click', () => exportScreenshotsAsZip(state.screenshots, '截图'));
 
-    // Tab 2 事件
+    const updateZoom = (nextZoom) => {
+      state.previewZoom = Math.max(50, Math.min(300, nextZoom));
+      updateZoomVisuals(panel);
+      applyFoldPreviewStyles(panel);
+    };
+    panel.querySelector('#bili-ext-zoom-in').addEventListener('click', () => updateZoom(state.previewZoom + 25));
+    panel.querySelector('#bili-ext-zoom-out').addEventListener('click', () => updateZoom(state.previewZoom - 25));
+    panel.querySelector('#bili-ext-zoom-reset').addEventListener('click', () => updateZoom(100));
+
+    // Tab 2 事件（搜索防抖 + 列表事件委托 + 滚动增量加载，避免大量字幕卡顿）
     panel.querySelector('#bili-ext-sub-load').addEventListener('click', () => loadCurrentVideoSubtitles(true));
     panel.querySelector('#bili-ext-sub-track').addEventListener('change', (e) => {
       switchSubtitleTrack(Number(e.target.value));
     });
     panel.querySelector('#bili-ext-sub-search').addEventListener('input', (e) => {
-      state.subFilter = e.target.value.trim().toLowerCase();
-      renderSubtitlesTab();
+      const val = e.target.value.trim().toLowerCase();
+      clearTimeout(state.subSearchTimer);
+      state.subSearchTimer = setTimeout(() => {
+        state.subFilter = val;
+        renderSubtitlesTab();
+      }, 150);
     });
     panel.querySelector('#bili-ext-sub-select-all').addEventListener('click', () => {
-      getFilteredSubItems().forEach((it) => {
-        it.selected = true;
-      });
-      renderSubtitlesTab();
+      const targets = state.subFilteredItems.length > 0 || state.subFilter ? state.subFilteredItems : state.subItems;
+      for (let i = 0; i < targets.length; i++) targets[i].selected = true;
+      syncRenderedSubSelection(panel);
+      updateSubCaptureFooter();
     });
     panel.querySelector('#bili-ext-sub-clear-sel').addEventListener('click', () => {
-      state.subItems.forEach((it) => {
-        it.selected = false;
-      });
-      renderSubtitlesTab();
+      for (let i = 0; i < state.subItems.length; i++) state.subItems[i].selected = false;
+      syncRenderedSubSelection(panel);
+      updateSubCaptureFooter();
     });
     panel.querySelector('#bili-ext-burn-sub-chk').addEventListener('change', (e) => {
       state.burnSubtitle = e.target.checked;
       GM_setValue(STORAGE_KEY_BURN_SUB, state.burnSubtitle);
     });
-    panel.querySelector('#bili-ext-btn-sub-capture').addEventListener('click', batchCaptureSelectedSubtitles);
+    panel.querySelector('#bili-ext-btn-sub-capture').addEventListener('click', () => batchCaptureSelectedSubtitles(false));
+    panel.querySelector('#bili-ext-btn-sub-zip').addEventListener('click', () => batchCaptureSelectedSubtitles(true));
+
+    const subListEl = panel.querySelector('#bili-ext-sub-list');
+    subListEl.addEventListener('scroll', () => {
+      if (state.subRenderedCount < state.subFilteredItems.length) {
+        if (subListEl.scrollTop + subListEl.clientHeight >= subListEl.scrollHeight - 160) {
+          appendMoreSubItems(subListEl);
+        }
+      }
+    }, { passive: true });
+
+    subListEl.addEventListener('click', (e) => {
+      const row = e.target.closest('.bili-ext-sub-item');
+      if (!row) return;
+      const idx = Number(row.dataset.subIdx);
+      const item = state.subItems[idx];
+      if (!item) return;
+
+      if (e.target.closest('.bili-ext-sub-time')) {
+        const video = getVideoElement();
+        if (video) {
+          video.currentTime = (item.from + item.to) / 2;
+          showToast(`已跳转至 ${item.timeLabel || formatTime(item.from, false)}`);
+        }
+        return;
+      }
+
+      const isChk = e.target.tagName === 'INPUT';
+      if (e.shiftKey && state.lastCheckedSubIdx !== -1) {
+        const min = Math.min(state.lastCheckedSubIdx, item.idx);
+        const max = Math.max(state.lastCheckedSubIdx, item.idx);
+        const targetState = isChk ? e.target.checked : !item.selected;
+        for (let i = min; i <= max; i++) {
+          if (state.subItems[i]) state.subItems[i].selected = targetState;
+        }
+        state.lastCheckedSubIdx = item.idx;
+        syncRenderedSubSelection(panel);
+        updateSubCaptureFooter();
+        return;
+      }
+
+      item.selected = isChk ? e.target.checked : !item.selected;
+      state.lastCheckedSubIdx = item.idx;
+      const chk = row.querySelector('input[type="checkbox"]');
+      if (chk) chk.checked = item.selected;
+      row.classList.toggle('selected', item.selected);
+      updateSubCaptureFooter();
+    });
 
     // Tab 3 独立字幕下载事件
     panel.querySelector('#bili-ext-dl-load').addEventListener('click', () => loadCurrentVideoSubtitles(true));
@@ -1851,7 +2258,78 @@
 
   function getFilteredSubItems() {
     if (!state.subFilter) return state.subItems;
-    return state.subItems.filter((it) => it.text.toLowerCase().includes(state.subFilter));
+    return state.subItems.filter((it) => (it.textLower || it.text.toLowerCase()).includes(state.subFilter));
+  }
+
+  function updateSubCaptureFooter(runningLabel = null) {
+    if (!cachedPanel || !cachedPanel.isConnected) return;
+    const batchBtn = cachedPanel.querySelector('#bili-ext-btn-sub-capture');
+    const zipBtn = cachedPanel.querySelector('#bili-ext-btn-sub-zip');
+    let selectedCount = 0;
+    for (let i = 0; i < state.subItems.length; i++) {
+      if (state.subItems[i].selected) selectedCount++;
+    }
+    const disabled = selectedCount === 0 || state.subBatchRunning;
+    if (batchBtn) {
+      batchBtn.disabled = disabled;
+      batchBtn.textContent = state.subBatchRunning
+        ? (runningLabel || '截取中...')
+        : `批量截取选中字幕 (${selectedCount})`;
+    }
+    if (zipBtn) {
+      zipBtn.disabled = disabled;
+      zipBtn.textContent = state.subBatchRunning ? '处理中...' : '一键下载';
+    }
+  }
+
+  function syncRenderedSubSelection(panel) {
+    const rows = panel.querySelectorAll('#bili-ext-sub-list .bili-ext-sub-item');
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const item = state.subItems[Number(row.dataset.subIdx)];
+      if (!item) continue;
+      row.classList.toggle('selected', item.selected);
+      const chk = row.firstElementChild;
+      if (chk && chk.tagName === 'INPUT') chk.checked = item.selected;
+    }
+  }
+
+  const SUB_RENDER_BATCH = 80;
+
+  function appendMoreSubItems(listEl) {
+    const filtered = state.subFilteredItems;
+    const start = state.subRenderedCount;
+    if (start >= filtered.length) return;
+    const end = Math.min(filtered.length, start + SUB_RENDER_BATCH);
+    const frag = document.createDocumentFragment();
+
+    for (let i = start; i < end; i++) {
+      const item = filtered[i];
+      const row = document.createElement('div');
+      row.className = item.selected ? 'bili-ext-sub-item selected' : 'bili-ext-sub-item';
+      row.dataset.subIdx = item.idx;
+
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.checked = item.selected;
+
+      const timeSpan = document.createElement('span');
+      timeSpan.className = 'bili-ext-sub-time';
+      timeSpan.title = '点击跳转至此时间';
+      timeSpan.textContent = item.timeLabel || formatTime(item.from, false);
+
+      const textSpan = document.createElement('span');
+      textSpan.className = 'bili-ext-sub-text';
+      textSpan.textContent = item.text;
+
+      row.appendChild(chk);
+      row.appendChild(timeSpan);
+      row.appendChild(textSpan);
+      frag.appendChild(row);
+    }
+
+    listEl.appendChild(frag);
+    state.subRenderedCount = end;
   }
 
   function renderSubDownloadTab() {
@@ -1895,27 +2373,32 @@
     const panel = ensureScreenshotPanel();
     const trackSelect = panel.querySelector('#bili-ext-sub-track');
     const listEl = panel.querySelector('#bili-ext-sub-list');
-    const batchBtn = panel.querySelector('#bili-ext-btn-sub-capture');
 
     if (state.subTracks.length > 0) {
-      trackSelect.innerHTML = state.subTracks
-        .map((t, i) => `<option value="${i}" ${i === state.subTrackIdx ? 'selected' : ''}>${t.label}</option>`)
-        .join('');
+      const trackSig = `${state.subTrackIdx}:${state.subTracks.map((t) => t.label).join('|')}`;
+      if (trackSelect.dataset.sig !== trackSig) {
+        trackSelect.dataset.sig = trackSig;
+        trackSelect.innerHTML = state.subTracks
+          .map((t, i) => `<option value="${i}" ${i === state.subTrackIdx ? 'selected' : ''}>${t.label}</option>`)
+          .join('');
+      }
     } else {
+      trackSelect.dataset.sig = '';
       trackSelect.innerHTML = '<option value="">尚未加载字幕</option>';
     }
 
-    const selectedCount = state.subItems.filter((s) => s.selected).length;
-    batchBtn.disabled = selectedCount === 0 || state.subBatchRunning;
-    batchBtn.textContent = state.subBatchRunning ? '截取中...' : `批量截取选中字幕 (${selectedCount})`;
+    updateSubCaptureFooter();
 
     if (state.subLoading) {
+      state.subFilteredItems = [];
+      state.subRenderedCount = 0;
       listEl.innerHTML = '<div class="bili-ext-ss-empty">正在加载字幕数据...</div>';
       return;
     }
 
-    const filtered = getFilteredSubItems();
     if (state.subItems.length === 0) {
+      state.subFilteredItems = [];
+      state.subRenderedCount = 0;
       listEl.innerHTML = `
         <div class="bili-ext-ss-empty">
           点击上方「拉取字幕」获取 AI / CC 字幕，<br/>
@@ -1925,66 +2408,18 @@
       return;
     }
 
+    const filtered = getFilteredSubItems();
+    state.subFilteredItems = filtered;
+    state.subRenderedCount = 0;
+
     if (filtered.length === 0) {
       listEl.innerHTML = '<div class="bili-ext-ss-empty">没有匹配的台词</div>';
       return;
     }
 
     listEl.innerHTML = '';
-    const frag = document.createDocumentFragment();
-
-    for (const item of filtered) {
-      const row = document.createElement('div');
-      row.className = `bili-ext-sub-item ${item.selected ? 'selected' : ''}`;
-      row.innerHTML = `
-        <input type="checkbox" ${item.selected ? 'checked' : ''} />
-        <span class="bili-ext-sub-time" title="点击跳转至此时间">${formatTime(item.from, false)}</span>
-        <span class="bili-ext-sub-text"></span>
-      `;
-      row.querySelector('.bili-ext-sub-text').textContent = item.text;
-
-      const chk = row.querySelector('input[type="checkbox"]');
-      const toggleSelect = (e) => {
-        if (e.shiftKey && state.lastCheckedSubIdx !== -1) {
-          const min = Math.min(state.lastCheckedSubIdx, item.idx);
-          const max = Math.max(state.lastCheckedSubIdx, item.idx);
-          const targetState = !item.selected;
-          for (let i = min; i <= max; i++) {
-            if (state.subItems[i]) state.subItems[i].selected = targetState;
-          }
-          state.lastCheckedSubIdx = item.idx;
-          renderSubtitlesTab();
-          return;
-        }
-        item.selected = !item.selected;
-        state.lastCheckedSubIdx = item.idx;
-        chk.checked = item.selected;
-        row.classList.toggle('selected', item.selected);
-        const cnt = state.subItems.filter((s) => s.selected).length;
-        batchBtn.disabled = cnt === 0 || state.subBatchRunning;
-        batchBtn.textContent = `批量截取选中字幕 (${cnt})`;
-      };
-
-      row.querySelector('.bili-ext-sub-time').addEventListener('click', (e) => {
-        e.stopPropagation();
-        const video = getVideoElement();
-        if (video) {
-          video.currentTime = (item.from + item.to) / 2;
-          showToast(`已跳转至 ${formatTime(item.from, false)}`);
-        }
-      });
-
-      chk.addEventListener('click', (e) => {
-        e.stopPropagation();
-        chk.checked = item.selected;
-        toggleSelect(e);
-      });
-
-      row.addEventListener('click', toggleSelect);
-      frag.appendChild(row);
-    }
-
-    listEl.appendChild(frag);
+    listEl.scrollTop = 0;
+    appendMoreSubItems(listEl);
   }
 
   function setupDualRangeSlider(panel) {
@@ -2070,6 +2505,17 @@
     bottomVal.textContent = `${state.bottomCropPct}%`;
   }
 
+  function updateZoomVisuals(panel) {
+    const valEl = panel.querySelector('#bili-ext-zoom-val');
+    const outBtn = panel.querySelector('#bili-ext-zoom-out');
+    const inBtn = panel.querySelector('#bili-ext-zoom-in');
+    const resetBtn = panel.querySelector('#bili-ext-zoom-reset');
+    if (valEl) valEl.textContent = `${state.previewZoom}%`;
+    if (outBtn) outBtn.disabled = state.previewZoom <= 50;
+    if (inBtn) inBtn.disabled = state.previewZoom >= 300;
+    if (resetBtn) resetBtn.disabled = state.previewZoom === 100;
+  }
+
   function applyFoldPreviewStyles(panel) {
     const listEl = panel.querySelector('#bili-ext-ss-list');
     const items = listEl.querySelectorAll('.bili-ext-ss-item');
@@ -2077,9 +2523,12 @@
 
     const topPct = state.topCropPct;
     const bottomPct = state.bottomCropPct;
-    const boxWidth = items[0].querySelector('.bili-ext-ss-crop-box')?.clientWidth || 320;
+    const zoom = state.previewZoom / 100;
+    const firstViewport = items[0].querySelector('.bili-ext-ss-zoom-viewport');
+    const boxWidth = firstViewport?.clientWidth || 320;
 
     items.forEach((itemEl, index) => {
+      const zoomViewport = itemEl.querySelector('.bili-ext-ss-zoom-viewport');
       const cropBox = itemEl.querySelector('.bili-ext-ss-crop-box');
       const img = cropBox.querySelector('img');
       const w = Number(itemEl.dataset.w) || 16;
@@ -2087,8 +2536,9 @@
       const renderedFullH = (boxWidth * h) / w;
 
       if (!state.subtitleFold) {
-        cropBox.style.height = 'auto';
+        cropBox.style.height = `${renderedFullH}px`;
         img.style.marginTop = '0px';
+        zoomViewport.style.height = zoom < 1 ? `${renderedFullH * zoom}px` : `${renderedFullH}px`;
       } else {
         const syRatio = index === 0 ? 0 : topPct / 100;
         const eyRatio = bottomPct / 100;
@@ -2097,7 +2547,14 @@
 
         cropBox.style.height = `${visibleH}px`;
         img.style.marginTop = `${marginTop}px`;
+        // 首图放大时保持容器高度聚焦底部字幕区；折叠后的字幕条放大时同步增高，避免字幕上沿被裁切
+        zoomViewport.style.height =
+          index === 0
+            ? (zoom < 1 ? `${visibleH * zoom}px` : `${visibleH}px`)
+            : `${visibleH * zoom}px`;
       }
+
+      cropBox.style.transform = zoom === 1 ? '' : `scale(${zoom})`;
     });
   }
 
@@ -2119,8 +2576,10 @@
     itemEl.dataset.h = ss.height;
 
     itemEl.innerHTML = `
-      <div class="bili-ext-ss-crop-box">
-        <img src="${ss.thumbUrl}" loading="lazy" decoding="async" alt="screenshot" />
+      <div class="bili-ext-ss-zoom-viewport">
+        <div class="bili-ext-ss-crop-box">
+          <img src="${ss.thumbUrl}" loading="lazy" decoding="async" alt="screenshot" />
+        </div>
       </div>
       <div class="bili-ext-ss-badge">#${index + 1} · ${ss.timeText}</div>
       <div class="bili-ext-ss-item-actions">
@@ -2161,12 +2620,14 @@
   function syncPanelState(rebuildEmptyIfNeeded = true) {
     updateFabStatus();
     const panel = ensureScreenshotPanel();
+    panel.classList.toggle('dock-left', state.fabSide === 'left');
     panel.classList.toggle('visible', state.panelVisible);
     syncTabVisibility(panel);
 
     panel.querySelector('[data-tab="screenshots"]').textContent = `长图截图 (${state.screenshots.length})`;
     panel.querySelector('#bili-ext-range-wrap').classList.toggle('active', state.subtitleFold);
     updateRangeVisuals(panel);
+    updateZoomVisuals(panel);
 
     const listEl = panel.querySelector('#bili-ext-ss-list');
     listEl.classList.toggle('folded', state.subtitleFold);
@@ -2174,6 +2635,7 @@
     const hasItems = state.screenshots.length > 0;
     panel.querySelector('#bili-ext-btn-stitch').disabled = !hasItems;
     panel.querySelector('#bili-ext-btn-copy').disabled = !hasItems;
+    panel.querySelector('#bili-ext-btn-zip').disabled = !hasItems;
 
     if (!hasItems && rebuildEmptyIfNeeded) {
       listEl.innerHTML = `
